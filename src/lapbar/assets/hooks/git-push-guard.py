@@ -203,6 +203,10 @@ class Word(typing.NamedTuple):
     expands: bool   # the shell puts something else here ($x, `...`, $(...), <(...), {a,b}), so the text is not what git gets
 
 
+class TooManyClosers(Exception):
+    """A command with more `}` words than MAX_CLOSERS. Not a ValueError: the text must not fall back to line-by-line reading."""
+
+
 class Reader:
     """Splits shell text into simple commands the way a shell does. The one place that decides what a push argument is, in this order:
     a comment is nothing; a redirect goes away with its target; an expansion marks its word; only then do unquoted symbols end the command.
@@ -251,7 +255,7 @@ class Reader:
                     self._redirect_target(where, redirect, word, words, heredocs)
                 else:
                     if word.source == "}" and sum(1 for before in words if before.source == "}") >= MAX_CLOSERS:
-                        raise ValueError("too many closing braces")
+                        raise TooManyClosers()
                     if word.source == "}":   # ends the command in zsh, is an argument in bash: read as both
                         self.commands.append((where, tuple(words)))
                     if all(before.source in BEFORE_A_COMMAND for before in words) or words[-1].source == "in":
@@ -644,6 +648,14 @@ def judge(command, cwd):
         return "Blocked: $'...' texts with escapes that shells decode differently cannot be judged (two or more of them, or one next to git or push). Write the words out."
     if "git" not in _probe(command):
         return None
+    try:
+        return _read_reason(command, cwd)
+    except TooManyClosers:
+        return "Blocked: a command with this many `}` words is not read, and the word push is in it. Run the git push as a command of its own." if "push" in _probe(command) else None
+
+
+def _read_reason(command, cwd):
+    """The deny reason from reading the command as a script, or None."""
     reading = read_script(command)
     for where, words in reading.commands:
         reason = _command_reason(where, words, cwd)
@@ -828,8 +840,8 @@ def judge_push(push, cwd, segment, resolve=True):
     return None
 
 
-class OverTime(Exception):
-    """Raised by the timer in main()."""
+class OverTime(BaseException):
+    """Raised once by the timer in main(). Not an Exception: `except Exception` around a git lookup must not swallow it."""
 
 
 def _over_time(signum, frame):
@@ -847,17 +859,18 @@ def main():
     cwd = payload.get("cwd") or os.getcwd()
     timed = hasattr(signal, "setitimer")
     try:
-        if timed:
-            signal.signal(signal.SIGALRM, _over_time)
-            signal.setitimer(signal.ITIMER_REAL, TIME_BUDGET, 1)
-        reason = judge(command, cwd)
+        try:
+            if timed:
+                signal.signal(signal.SIGALRM, _over_time)
+                signal.setitimer(signal.ITIMER_REAL, TIME_BUDGET)
+            reason = judge(command, cwd)
+        finally:
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
     except OverTime:
         reason = "Blocked: this command took more than %d seconds to judge for git push. Shorten it, or run the git part as a command of its own." % TIME_BUDGET
     except Exception as e:  # fail-closed
         reason = "Blocked to be safe: git push guard internal error (%s)." % e.__class__.__name__
-    finally:
-        if timed:
-            signal.setitimer(signal.ITIMER_REAL, 0)
     if reason:
         deny(reason)
     return 0
@@ -1084,6 +1097,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "$'gi\\x{174}' $'pus\\x{168}' origin develop", "$'gi\\x{74' $'pus\\x{68' origin develop", "$'gi\\0\\'x't $'pus\\0\\'x'h origin develop", "echo 'a$' $'gi\\x{174}' $'pus\\x{168}' origin develop", "eval $'gi\\x{f74} pus\\x{f68} origin develop'", "git push origin $'develo\\x{170}'",
                     "eval $'gi\\x{174} $\\'pus\\\\x{168}\\' origin develop'", "eval $'$\\'gi\\\\x{174}\\' pus\\x{168} origin develop'", "$\\\n'gi\\x{174}' $\\\n'pus\\x{168}' origin develop", "$\\\n'git' push origin develop", "x=$\\\n(git push origin develop)", "git push origin $\\\n'develop'",
                     "eval '$\\\n'\\''gi\\x{174}'\\'' $\\\n'\\''pus\\x{168}'\\'' origin develop'", "eval '$\\\n'\"'\"'gi\\x{174}'\"'\"' $\\\n'\"'\"'pus\\x{168}'\"'\"' origin develop'", "echo a" + " }" * 40 + "; git push origin develop", "git push origin develop" + " }" * 40,
+                    "echo a" + " }" * 9 + "\nbash -c \"true\ngit push origin develop\ntrue\"", "echo a" + " }" * 9 + "\nx='\n'; git push origin develop; y='\n'",
                     "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
                     "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop", "$'gi\\x{74}' push origin develop", "git $'pus\\x{68}' origin develop", "timeout 5 $'gi\\x{74}' push origin develop",
                     "[[ x =~ (^|#) ]] && foo ( #b) && git push origin develop", "cat <<'EOF'\nit's\n[[ x =~ (^|#) ]] && git push origin develop\nEOF",
@@ -1096,7 +1110,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
                     "printf $'\\x1b[0m'", "grep -c $'\\u00b7|\\u2014' README.md", "while IFS= read -r -d $'\\0' f; do echo $f; done", "sed $'s/\\x1b\\\\[[0-9;]*m//g' out.log",
                     "git log --oneline | sed $'s/\\x1b\\\\[[0-9;]*m//g'", "git status; printf $'\\033[1mok\\033[0m\\n'", "grep -c $'\\u00b7|\\u2014|\\u2013' README.md", "tr $'\\0' $'\\012' < list", "git push origin feat/x; printf $'\\x1b[0m'",
-                    "echo $\\\n'done'", "git push origin $\\\n'feat/x'", "echo a" + " }" * 40, "git status" + " }" * 40, "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
+                    "echo $\\\n'done'", "git push origin $\\\n'feat/x'", "echo a" + " }" * 40, "git status" + " }" * 40, "git log" + " }" * 9 + "\necho \"a\nb\"", "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
     case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
@@ -1262,6 +1276,17 @@ def _run_cases():
         _extra_name_cases(case, check, work)
         # --- shell forms, env values, output
         on_feature = _shell_form_cases(case, os.path.join(tmp, "shell"))
+        if hasattr(signal, "setitimer"):
+            signal.signal(signal.SIGALRM, _over_time)
+            signal.setitimer(signal.ITIMER_REAL, 0.3)
+            try:
+                _git(["-c", "alias.wait=!sleep 3", "wait"], on_feature)
+                fired = False
+            except OverTime:
+                fired = True
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            check("the time budget ends a git lookup that hangs (its exception is not swallowed)", fired)
         _env_value_cases(case, check, on_feature)
         _word_cases(check)
         _output_cases(check, on_feature)
