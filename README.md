@@ -285,4 +285,4 @@ Zero dependencies (Python 3.11+ standard library only).
 ## Credits
 
 - Author and copyright: **rok_root** (license: MIT)
-- Co-author: **Claude** (Anthropic) - the hooks, rules and this tool were built together in Claude Code sessions.
+- Built with [Claude Code](https://claude.ai/code) - the hooks, rules and this tool were made in Claude Code sessions.
