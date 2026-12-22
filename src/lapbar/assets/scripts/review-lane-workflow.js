@@ -11,7 +11,9 @@ export const meta = {
 const A = args || {}
 const LENSES = (A.lenses || []).slice(0, 3)
 if (!LENSES.length) throw new Error('args.lenses 가 비었어 - 렌즈 1~3개 (key, prompt) 를 넘겨 줘')
-let VERIFIER_BUDGET = Number.isInteger(A.verifierBudget) ? A.verifierBudget : 7
+const sameKeys = LENSES.map(l => String(l.key)).filter((key, i, keys) => keys.indexOf(key) !== i)
+if (sameKeys.length) throw new Error(`args.lenses 의 key 가 겹쳤어: ${sameKeys.join(', ')} - 지적 id 가 key 로 만들어져서 렌즈마다 달라야 해`)
+let VERIFIER_BUDGET = Math.max(0, Number.isInteger(A.verifierBudget) ? A.verifierBudget : 7)  // 음수면 아래 slice(0, -1) 이 끝에서부터 세어 거의 전부 돈다
 if (LENSES.length + VERIFIER_BUDGET > 10 && !A.signedOverBudget) {
   log(`agent 합계 ${LENSES.length + VERIFIER_BUDGET} > 10 - 사용자 사인 (args.signedOverBudget) 이 없어 반증 예산을 ${10 - LENSES.length} 로 줄임 (rules/subagent-review.md)`)
   VERIFIER_BUDGET = 10 - LENSES.length
@@ -45,16 +47,24 @@ reviews.forEach((r, i) => {
   r.findings.forEach((f, j) => all.push({ ...f, id: `${LENSES[i].key}-${j + 1}`, lens: LENSES[i].key }))
 })
 const coverage = reviews.map((r, i) => ({ lens: LENSES[i].key, note: r ? r.coverage_note : null }))
-// 렌즈 간 중복 병합: 같은 파일 + 줄 ±3 → 하나로 (높은 severity 유지, 다른 렌즈 id 는 dup_of 에). 반증 자리를 아끼고 high 반증자 2명이 한 이슈만 보는 일을 막는다
+// 렌즈 간 중복 병합: 다른 렌즈 + 같은 파일 + 줄 ±3 → 하나로. 반증 자리를 아끼고 high 반증자 2명이 한 이슈만 보는 일을 막는다
+// 같은 렌즈의 지적끼리는 합치지 않는다 (한 렌즈가 둘로 적은 것은 서로 다른 지적이다)
+// id, line (±3 의 기준점), dup_of 는 먼저 온 지적의 것. 본문 (severity, claim, evidence, fix) 은 severity 가 가장 높은 쪽이 앞에 오고 나머지는 [병합된 지적 id] 를 달고 뒤에 붙는다
+// lead_id = 맨 앞 본문의 주인 id (id 와 다를 수 있다). 반증 prompt 에서는 맨 앞 본문에도 표지를 달아 어느 주장이 어느 id 인지 보이게 한다
 const RANK = { high: 3, medium: 2, low: 1 }
-const merged = []
+const groups = []
 for (const f of all) {
-  const hit = merged.find(m => m.file === f.file && f.line != null && m.line != null && Math.abs(m.line - f.line) <= 3)
-  if (!hit) { merged.push({ ...f, dup_of: [] }); continue }
-  hit.dup_of.push(f.id)
-  if (RANK[f.severity] > RANK[hit.severity]) { hit.severity = f.severity; hit.claim = `${hit.claim}\n[병합된 지적 ${f.id}] ${f.claim}` }
-  else hit.evidence = `${hit.evidence}\n[병합된 지적 ${f.id}] ${f.evidence}`
+  const hit = groups.find(g => g[0].file === f.file && f.line != null && g[0].line != null && Math.abs(g[0].line - f.line) <= 3 && !g.some(p => p.lens === f.lens))
+  if (hit) hit.push(f)
+  else groups.push([f])
 }
+const mergeMark = id => `[병합된 지적 ${id}] `
+const mergeGroup = g => {
+  const ranked = [...g].sort((a, b) => RANK[b.severity] - RANK[a.severity])
+  const text = field => ranked.map((p, i) => i ? `${mergeMark(p.id)}${p[field]}` : p[field]).join('\n')
+  return { ...g[0], severity: ranked[0].severity, claim: text('claim'), evidence: text('evidence'), fix: text('fix'), lead_id: ranked[0].id, dup_of: g.slice(1).map(p => p.id) }
+}
+const merged = groups.map(mergeGroup)
 if (merged.length < all.length) log(`렌즈 간 중복 병합 ${all.length} → ${merged.length}`)
 all.length = 0; merged.forEach(m => all.push(m))
 log(`지적 ${all.length} (high ${all.filter(f => f.severity === 'high').length}, medium ${all.filter(f => f.severity === 'medium').length}, low ${all.filter(f => f.severity === 'low').length})`)
@@ -66,12 +76,17 @@ chunk(all.filter(f => f.severity === 'high'), 4).forEach((c, i) => { jobs.push({
 chunk(all.filter(f => f.severity === 'medium'), 4).forEach((c, i) => jobs.push({ tag: `medium-${i + 1}`, items: c }))
 let used = jobs.slice(0, VERIFIER_BUDGET)
 while (used.length && used[used.length - 1].tag.startsWith('high-a-') && !used.some(j => j.tag === used[used.length - 1].tag.replace('high-a-', 'high-b-'))) used = used.slice(0, -1)  // high 는 쌍으로만
-if (jobs.length > used.length) log(`검증자 예산 ${VERIFIER_BUDGET} 초과 - ${jobs.length - used.length} 묶음은 부모가 직접 판정`)
+const skipped = jobs.slice(used.length).filter(j => !j.tag.startsWith('high-b-'))  // high 의 a, b 는 같은 묶음이라 한 번만 센다
+if (skipped.length) log(`검증자 예산 ${VERIFIER_BUDGET} 초과 - ${skipped.length} 묶음 (지적 ${skipped.flatMap(j => j.items).length}) 은 부모가 직접 판정`)
 
-const verifyPrompt = job => `${APPROVAL}\n반증 레인이야~ 아래 지적들을 파일을 직접 열어 반박해 줘 (읽기 전용). 기본 태도 = 지적이 틀렸다고 가정하고 근거를 찾는다. 인용 구절이 실제로 그 줄에 있는지, [없다] 고 한 내용이 정말 다른 파일 (archive 포함) 에도 없는지 Grep 으로 확인. 맞으면 confirmed, 틀렸거나 이미 다른 곳에 해결돼 있으면 refuted (이유에 파일 경로와 줄), 판정 불가면 uncertain. severity 가 과하거나 부족하면 corrected_severity 로.
+const describeFinding = f => {
+  const lead = f.dup_of.length ? mergeMark(f.lead_id) : ''
+  return `- id ${f.id} [${f.severity}] ${f.file}${f.line ? ':' + f.line : ''}\n  주장: ${lead}${f.claim}\n  근거: ${lead}${f.evidence}\n  제안: ${lead}${f.fix}`
+}
+const verifyPrompt = job => `${APPROVAL}\n반증 레인이야~ 아래 지적들을 파일을 직접 열어 반박해 줘 (읽기 전용). 기본 태도 = 지적이 틀렸다고 가정하고 근거를 찾는다. 인용 구절이 실제로 그 줄에 있는지, [없다] 고 한 내용이 정말 다른 파일 (archive 포함) 에도 없는지 Grep 으로 확인. 맞으면 confirmed, 틀렸거나 이미 다른 곳에 해결돼 있으면 refuted (이유에 파일 경로와 줄), 판정 불가면 uncertain. severity 가 과하거나 부족하면 corrected_severity 로. 본문에 [병합된 지적] 표지가 있으면 여러 렌즈의 지적을 합친 것이니 표지에 적힌 id 마다 판정을 하나씩.
 ${A.context || ''}
 지적 목록:
-${job.items.map(f => `- id ${f.id} [${f.severity}] ${f.file}${f.line ? ':' + f.line : ''}\n  주장: ${f.claim}\n  근거: ${f.evidence}\n  제안: ${f.fix}`).join('\n')}`
+${job.items.map(describeFinding).join('\n')}`
 
 const verdicts = await parallel(used.map(job => () =>
   agent(verifyPrompt(job), { label: `verify:${job.tag}`, phase: 'Verify', schema: VERDICT_SCHEMA, model: 'opus', effort: 'xhigh', agentType: 'review-readonly' })))
@@ -79,6 +94,12 @@ const verdicts = await parallel(used.map(job => () =>
 const byId = {}
 verdicts.forEach((v, i) => { if (!v) { log(`검증 ${used[i].tag} 결과 없음`); return }
   v.verdicts.forEach(x => { (byId[x.id] = byId[x.id] || []).push({ ...x, by: used[i].tag }) }) })
-return { coverage, findings: all.map(f => ({ ...f, verdicts: byId[f.id] || [] })),
-  unverified_ids: jobs.slice(used.length).flatMap(j => j.items.map(i => i.id)),
-  low_ids: all.filter(f => f.severity === 'low').map(f => f.id) }
+// 병합된 지적의 판정은 합쳐진 id 전부에서 모은다 - 어느 주장에 대한 것인지는 판정의 id 가 말한다
+const judged = all.map(f => ({ ...f, verdicts: [f.id, ...f.dup_of].flatMap(id => byId[id] || []) }))
+const known = judged.flatMap(f => [f.id, ...f.dup_of])
+const strayIds = Object.keys(byId).filter(id => !known.includes(id))
+if (strayIds.length) log(`지적 목록에 없는 id 로 온 판정은 버림: ${strayIds.join(', ')}`)
+// unverified_ids = 검증 판정이 하나도 없는 high, medium (예산 초과, 검증 agent 가 죽음, 답에서 빠짐)
+return { coverage, findings: judged,
+  unverified_ids: judged.filter(f => f.severity !== 'low' && !f.verdicts.length).map(f => f.id),
+  low_ids: judged.filter(f => f.severity === 'low').map(f => f.id) }

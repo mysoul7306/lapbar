@@ -1,7 +1,8 @@
 """Join hook decisions with the acorn oracle. Usage: python3 -I compare.py <hook.py> corpus.jsonl oracle.jsonl <out-prefix>
 
 bypass  = acorn parses, sees a call that must be denied (fable / missing or non-literal model or effort / effort low or max /
-          spread or computed opts) or an agent alias, and the hook passes.
+          spread or computed opts / opts that is not the second of two plain arguments), an agent alias, or a way around the name
+          (eval, Function, globalThis, x['agent']), and the hook passes.
 fp      = acorn parses, sees nothing to deny, and the hook denies (bucketed by reason head).
 syntax  = acorn cannot parse (JS would not run it either) - counted, not judged.
 """
@@ -26,6 +27,8 @@ SAFE_EFFORTS = {"medium", "high", "xhigh"}       # 0.3.0: low is denied for ever
 def must_deny(o):
     if o["alias"] > 0:
         return "alias"
+    if o["dynamic"] > 0:
+        return "dynamic"
     for c in o["calls"]:
         if c["shape"] != "object":
             return "opts-" + c["shape"]
