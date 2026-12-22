@@ -1,84 +1,73 @@
-> 🌐 **English**: [README.md](README.md)
+<div align="center">
+  <h1>lapbar 🎢</h1>
+  <p>비싼 모델을 머리로, 싼 모델을 손발로.</p>
 
-# lapbar 🎢
+[English](https://github.com/mysoul7306/lapbar/blob/main/README.md) | [한국어](https://github.com/mysoul7306/lapbar/blob/main/README.ko.md)
 
-*롤러코스터 무릎 안전바 (lap bar) 에서 따온 이름 - 자리에 붙잡아 주는 장치이지 가두는 우리가 아니다.*
+</div>
 
-**비싼 모델을 머리로, 싼 모델을 손발로 - hook 이 강제하는 Claude Code 하네스와, 티어를 나눈 값어치를 보여 주는 리포트.**
+hook 이 강제하는 Claude Code 하네스와, 티어를 나눈 값어치를 보여 주는 리포트.
+`lapbar install` 이 hook, rules, skills, agent 몇 개를 `~/.claude` 에 깔고,
+`lapbar report` 가 내 transcript 를 읽어 같은 서브에이전트 요청을 머리 모델 단가로 매겼을 때보다 얼마나 싸게 했는지 보여 준다.
 
-> 한 줄 요약: `lapbar install` 이 Claude Code hook, rules, skills 몇 개를 `~/.claude` 에 깔고, `lapbar report` 가 내 transcript 를 읽어 같은 서브에이전트 요청을 머리 모델 단가로 매겼을 때보다 얼마나 싸게 했는지 보여 준다.
+롤러코스터 무릎 안전바 (lap bar) 에서 따온 이름 - 자리에 붙잡아 주는 장치이지 가두는 우리가 아니다.
 
-## 설치
+## Quick Start
 
+**필요한 것:** Python 3.11+ (표준 라이브러리만, 의존성 0), `Agent` 툴에 `effort` 파라미터가 있고 `Workflow` 툴이 있는 [Claude Code](https://claude.ai/code) (2026-10 기준 최신. 없는 판에서는 가드만 쓰고 `/lane`, `/review-lane` 은 건너뛴다)
+
+```bash
+pipx install lapbar           # or: uv tool install lapbar
+lapbar install --dry-run      # 무엇이 깔릴지만 보여 준다 (쓰지 않음)
+lapbar install                # 그 뒤 Claude Code 재시작
+lapbar doctor                 # 전부 제자리에 있고 hook self-test 가 통과하는지
 ```
-# PyPI
-pipx install lapbar               # or: uv tool install lapbar
 
-# 소스에서
+`lapbar install` 이 하는 일:
+1. [설치 뒤 생기는 것](#설치-뒤-생기는-것) 의 hook, rules, skills, agent 를 `~/.claude` 에 복사한다
+2. 패키지와 내용이 다른 내 파일은 그대로 두고 어느 파일인지 알려 준다 (`--force` 로만 덮고, 덮기 전 백업을 남긴다)
+3. `settings.json.bak-<시각>` 을 남긴 뒤 hook 을 `settings.json` 에 배선한다. 같은 배선이 이미 있으면 다시 넣지 않는다
+
+소스에서:
+
+```bash
 git clone https://github.com/mysoul7306/lapbar && cd lapbar
-pipx install .                    # or: pip install .
+pipx install .                # or: pip install .
 ```
 
 그 다음:
 
-```
-lapbar install --dry-run          # what would be installed, nothing written
-lapbar install                    # hooks + rules + skills + agent into ~/.claude, settings.json wired (backup kept)
-lapbar doctor                     # everything in place, hook self-tests pass
-lapbar report --since <설치한 날>  # 내 숫자를, 내 transcript 에서
-lapbar session                    # one session: hook injection, rules loaded, subagent models, tokens
-```
+| 명령 | 보여 주는 것 |
+|---|---|
+| `lapbar report --since <설치한 날>` | 내 숫자를, 내 transcript 에서 ([무엇을 재나](#lapbar-report-가-재는-것)) |
+| `lapbar session` | 한 세션: hook 주입, 로드된 rules, 서브에이전트 모델, 토큰 |
+| `lapbar doctor` | 자산이 제자리에 있고 배선됐는지, hook 마다 self-test, 가드마다 표본 입력 |
 
-## 왜 만들었나
+## 어떻게 동작하나
+
+```
+Agent / Task / Workflow 호출 ──> subagent-model-guard ──> model, effort 가 리터럴이 아니면 deny
+git push (Bash)              ──> git-push-guard       ──> 보호 브랜치로 가면 deny
+세션 시작                     ──> memory-lint-hook     ──> 메모리 폴더에 문제가 있을 때만 알림
+~/.claude/projects/*.jsonl   ──> lapbar report        ──> 티어를 나눈 값어치 (list price 기준)
+```
 
 Claude Code 에서 가장 비싼 건 **머리 모델이 손발 일까지 하는 것** 이다. 파일 훑기, 리뷰 렌즈, 수집 같은 서브에이전트 작업은 더 싼 모델로도 품질이 같은데, `Agent` / `Workflow` 호출에 model 을 안 적으면 머리 모델을 그대로 상속한다. 그래서 hook 으로 막았다.
 
-- **model, effort 는 리터럴로** - `subagent-model-guard.py` 가 `Agent`, `Task`, `Workflow` 호출에서 model, effort 의 생략, 변수, 삼항식을 거부한다 (deny). `opus`, `sonnet`, `haiku` 는 표지 없이 (셋 중 무엇을 쓸지는 부르는 세션의 판단), 최상위 모델 (fable) 만 그 호출 안에 허용 표지가 있을 때 통과한다. effort `low` 는 어느 모델이든 거부. 표지, 설정, Workflow 스크립트에서 거부되는 꼴은 [model guard 자세히](#model-guard-자세히) 에.
+- **model, effort 는 리터럴로** - `subagent-model-guard.py` 가 `Agent`, `Task`, `Workflow` 호출에서 model, effort 의 생략, 변수, 삼항식을 거부한다 (deny). `opus`, `sonnet`, `haiku` 는 표지 없이 (셋 중 무엇을 쓸지는 부르는 세션의 판단), 최상위 모델 (fable) 만 그 호출 안에 허용 표지가 있을 때 통과한다. effort `low` 는 어느 모델이든 거부.
 - **레인 루프** - `/lane` (머리는 해독, 분해, 종합만; read 는 opus high, collect 는 sonnet medium, refute 는 opus xhigh) 과 `/review-lane` (렌즈 3 → 반박자 2, agent 상한 10) 이 그 배분을 절차로 굳힌다.
-- **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master / dev 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이. 다른 통합 브랜치는 env 로 더한다: [push guard 자세히](#push-guard-자세히).
+- **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master / dev 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이. 다른 통합 브랜치는 env 로 더한다.
 - **메모리 위생** - `memory-lint-hook.py` 가 세션 시작 때 메모리 디렉토리의 깨진 링크, 공인 IP, 비밀값, 라우터 크기, 제자리에 없는 파일과 색인에 안 걸린 파일을 점검한다.
 
-model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (eval, 설정 주입, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 423, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 그래서 `Workflow` 스크립트에 쓰면 안 되는 것은 [Workflow 스크립트에 쓰면 안 되는 것](#workflow-스크립트에-쓰면-안-되는-것) 에 모아 두었다.
-
-## `lapbar report` 가 재는 것
-
-`lapbar report` 는 `~/.claude/projects/` 의 transcript (jsonl) 를 읽어 요청마다 모델과 토큰 (input, output, cache read / write) 을 모으고 list price 로 값을 매긴다. 보여 주는 절감액은 반사실이다: **같은 서브에이전트 요청, 같은 토큰을 머리 모델 단가로 다시 매긴 값**. before / after 가 필요 없어서 설치 첫날부터 숫자가 나온다.
-
-```
-lapbar report                          # 전체 기간
-lapbar report --since <설치한 날>       # hook 을 켠 뒤만
-lapbar report --head claude-opus-5-5   # 추론된 머리 모델이 내 것이 아닐 때
-lapbar report --json                   # 같은 리포트를 JSON 으로
-```
-
-말하는 것과 말하지 않는 것:
-
-- 절감은 머리 모델과 서브에이전트가 돈 모델의 단가 차이다. fable 머리 + opus 서브에이전트는 input, output 에서 2.5배, cache read 에서 1.25배 차이. opus 머리 + opus 서브에이전트는 0. sonnet 머리 + opus 서브에이전트는 음수다 (리포트는 `cost $X more` 로 찍는다).
-- 하네스가 없었어도 같은 호출을 했을 거라고 주장하지 않는다. 서브에이전트마다 컨텍스트를 새로 시작하므로 [전부 머리 모델이 인라인으로] 였다면 토큰이 이 반사실보다 적다. 티어 분할의 가치로 읽지, 절감 보장으로 읽지 않는다.
-- 단가는 공개 list price (`src/lapbar/prices.json`, 모델 7개, 기준일 명시) × 토큰이라 **추정치** 다 (실청구가 아니다). 표에 없는 모델은 양쪽 다 $0 으로 빠진다. 1시간 TTL 캐시 쓰기는 input × 2 (추정). `--prices` 로 바꿀 수 있다.
-- 같은 requestId 는 한 번만 센다 (한 응답이 content block 마다 레코드를 남긴다, output 이 가장 큰 레코드 채택). `<synthetic>` 은 제외. 머리/서브에이전트 분류는 파일 경로 (`<세션>.jsonl` vs `subagents/`) 기준이라 2026-10 이후 transcript 구조를 전제한다.
-- 머리 모델은 `--head` 로 주거나, 없으면 머리 쪽에서 비용이 가장 큰 모델로 추론한다 (출력에 `inferred` 표시).
-
-### 사례 하나: 저자의 숫자
-
-머리 모델 fable, 서브에이전트 97% opus, Workflow 를 많이 쓴 사람의 hook 을 켠 뒤 10일 (2026-10-13 ~ 2026-10-22, `lapbar report --since 2026-10-13 --until 2026-10-22` 한 번 실행):
-
-| 항목 | 값 |
-|---|---|
-| 요청 수 | 17,432 (머리 6,852, 서브에이전트 10,580, 그중 workflow 8,031) |
-| 실제 비용 (list price 추정) | $3,100.75 |
-| 같은 서브에이전트 요청을 머리 단가로 | $4,299.48 |
-| **절감** | **$1,198.73** - 가정 비용 대비 27.9% |
-
-머리 쪽 비용 ($1,930) 은 양쪽이 같으니 서브에이전트 몫만 보면 $2,369 에서 $1,171 로 (× 0.49). 서브에이전트 토큰의 94% 가 cache read 인데 거기서 fable / opus 격차는 1.25배뿐이라, 2.5배만큼 싸지지는 않는다.
+model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (설정 주입, 실행할 때에야 정해지는 낱말, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 521, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 두 가드의 자세한 설명은 아래 접힌 절에 있다.
 
 ## 설치 뒤 생기는 것
 
 | 종류 | 파일 | 하는 일 |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | model, effort 리터럴 강제, effort `low` 거부, 상위 티어는 표지 필요. `--self-test` 149 케이스 |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny, fail-closed. `--self-test` 423 케이스 |
-| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. 알려진 한계: 영어 문장에서 `token:` 같은 키 낱말 뒤에 6 글자 이상 낱말이 오면 `SECRET?` 로 잡힌다 - 콜론을 빼고 쓴다 |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny, fail-closed. `--self-test` 521 케이스 |
+| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. |
 | hook | `hooks/git-readonly-guard.py` (에이전트 전용 PreToolUse: Bash, `settings.json` 에는 안 들어감) | `scout-git` 에이전트 안에서 읽기 전용 git 만 통과시키는 allowlist: 파이프, 리다이렉트, 쓰기 서브커맨드, 모르는 옵션은 deny, `--no-ext-diff` 강제. `--self-test` 76 케이스 |
 | rule | `rules/zsh-pitfalls.md` | Bash 툴의 zsh 에서 조용히 어긋나는 함정 모음 (실사고 기반) |
 | rule | `rules/security.md` | 출력 위생 - 설정, env, wrapper 를 볼 때 값이 새지 않게 |
@@ -95,21 +84,18 @@ lapbar report --json                   # 같은 리포트를 JSON 으로
 
 `lapbar session` 은 세션 transcript 하나 (Claude Code 안에서 돌리면 현재 세션, 아니면 `--latest` 나 경로) 를 읽어 40줄 안에 hook 별 주입 글자 수 (머리 세션만, 서브에이전트 transcript 의 hook 은 아직 안 센다), 로드된 지시 파일과 크기, 서브에이전트 종류 × 모델 × effort, 양쪽 토큰을 보여 준다. 메모리를 정리하거나 rules 를 다듬기 전에 보라고 만든 것.
 
-## 쓰는 법 (짧게)
-
-전제: `Agent` 툴에 `effort` 파라미터가 있고 `Workflow` 툴이 있는 Claude Code (2026-10 기준 최신). 없는 판에서는 model 가드만 쓰고 `/lane`, `/review-lane` 은 건너뛴다.
-
-1. `lapbar install` → Claude Code 재시작
-2. 서브에이전트를 부를 때 model 과 effort 를 적는다 (fable 은 표지도 필요하고 `low` 는 거부된다, 아래 참조). 안 적으면 hook 이 막고 이유를 보여 준다
-3. 리뷰는 `/review-lane`, 긴 작업은 `/lane` 으로
-4. 가끔 `lapbar report` 로 숫자를 ([무엇을 재나](#lapbar-report-가-재는-것)), `lapbar session` 으로 한 세션을 본다
-5. 계획 중 "이거 전에 있었나?" 는 `scout-git` 에이전트에 맡긴다. git 이 읽기 전용이라 안전하다
-
-가드가 무엇을 보는지, 표지, `settings.json` 의 선택 `env` 키 (effort 상한, 소유자 이름) 는 [model guard 자세히](#model-guard-자세히) 에 있다.
-
 hook 메시지는 영어다. 규칙 파일과 `/lane`, `/review-lane` 절차는 한국어 (이 하네스를 쓴 사람의 작업 언어). 필요하면 복사해서 고쳐 쓰면 된다 - 그래서 `install` 이 덮어쓰기를 하지 않는다.
 
-## model guard 자세히
+## 쓰는 법
+
+1. `lapbar install` → Claude Code 재시작
+2. 서브에이전트를 부를 때 model 과 effort 를 적는다 (fable 은 표지도 필요하고 `low` 는 거부된다). 안 적으면 hook 이 막고 이유를 보여 준다
+3. 리뷰는 `/review-lane`, 긴 작업은 `/lane` 으로
+4. 가끔 `lapbar report` 로 숫자를, `lapbar session` 으로 한 세션을 본다
+5. 계획 중 "이거 전에 있었나?" 는 `scout-git` 에이전트에 맡긴다. git 이 읽기 전용이라 안전하다
+
+<details>
+<summary><strong>model guard 자세히</strong></summary>
 
 `subagent-model-guard.py` 는 `Agent`, `Task`, `Workflow` 호출마다 먼저 돈다. 호출을 정적으로 읽어 (`Agent` 입력, 또는 Workflow 스크립트 본문) 통과시키거나, 무엇을 고치면 되는지 적은 사유와 함께 거부한다 (deny). 호출을 고쳐 주지는 않는다.
 
@@ -146,7 +132,7 @@ haiku 는 표지가 필요 없다. 부모가 기계적으로 검증하는 일 (�
 
 소유자 이름을 바꾸면 설치된 규칙, 절차 파일의 `owner-approved` 도 같은 이름으로 고친다 (`rules/subagent-review.md`, `commands/lane.md`, `commands/review-lane.md`, `scripts/lane-workflow.js`. `grep -rl owner-approved ~/.claude` 로 전부 찾는다). 안 그러면 규칙이 hook 이 더는 받지 않는 표지를 쓰라고 안내한다.
 
-```
+```json
 "env": {
   "SUBAGENT_EFFORT_CAP": "xhigh",
   "SUBAGENT_GUARD_OWNER": "alice"
@@ -172,13 +158,16 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 `python3 ~/.claude/hooks/subagent-model-guard.py --self-test` 가 회귀 케이스 149개를 돌리고 읽은 env 값을 찍는다. `lapbar doctor` 는 설치된 사본으로 그 self-test 와 프로브 3개 (model 없음, 정상 호출, effort low) 를 돈다. 지금까지 찾아 닫은 숨기기 꼴은 `CHANGELOG.md` 에 있다.
 
-0.2.0 에서 올릴 때는 `lapbar install --force` 로 hook, `scripts/lane-workflow.js`, `commands/lane.md`, `rules/subagent-review.md` 를 함께 갱신한다. `--force` 없는 `lapbar install` 은 패키지와 다른 파일을 그대로 두고 (0.2.0 hook 이 남아 `lapbar doctor` 의 새 프로브가 FAIL), `--only hooks --force` 는 hook 만 바꿔 0.2.0 collect 레인 (`effort: 'low'`) 이 거부된다. 소유자 이름을 고친 사본은 백업에서 다시 반영하고, 직접 만든 저장 workflow 에서 `effort: 'low'` 를 찾아 고친다.
+</details>
 
-## push guard 자세히
+<details>
+<summary><strong>push guard 자세히</strong></summary>
 
 `git-push-guard.py` 는 `develop`, `main`, `master`, `dev` 로 가는 push 를 막는다. 목적지 이름 전체를 견주기 때문에 `feat/dev-tools`, 이름이 `dev` 인 remote, `/dev/null` 로 가는 redirect 는 통과한다.
 
-**보호 이름 더하기** 는 `settings.json` 의 `env` 블록에 적는다 (hook 은 자기 프로세스의 환경을 읽는다 - 명령 앞에 적은 변수는 안 읽는다).
+### 보호 이름 더하기
+
+`settings.json` 의 `env` 블록에 적는다 (hook 은 자기 프로세스의 환경을 읽는다 - 명령 앞에 적은 변수는 안 읽는다).
 
 | 키 | 값 | 뜻 |
 |---|---|---|
@@ -187,15 +176,91 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 둘 다 기본은 빈 값이고 이름을 더하기만 한다 - 기본 네 이름은 뺄 수 없다. 항목은 `refs/heads/staging`, `heads/staging` 꼴로 적어도 되고, 접두 끝의 `*` 하나는 떼고 읽는다 (`release_*` = `release_`). 브랜치 이름이 될 수 없는 항목 (공백, `*`, `?`, `[`, `~`, `^`, `:`, 역슬래시가 남은 것) 은 조용히 아무것도 못 막는 설정이라, 고칠 때까지 git push 를 전부 막고 사유에 변수 이름과 항목을 보여 준다. 다른 git 명령은 그대로다.
 
-**명령을 읽는 방식.** 가드는 셸이 읽듯이 명령을 읽는다. 주석, redirect (`git push origin 2>&1`), 묶음의 끝 (`(cd repo && git push origin develop)`, `{ git push origin }`), background 표시 (`develop&`, `&!`) 는 브랜치 이름으로 치지 않고, 따옴표 안의 기호는 글자로만 본다. 따옴표로 감싼 낱말 (`"git" push`), 값에 공백이 든 전역 옵션 (`git -C "/a b" push`), `heads/develop`, 줄여 쓴 긴 옵션 (`--mirr`, `--recurse-sub check`) 도 push 가 실제로 가는 곳으로 판정한다. 패턴 refspec (`refs/heads/*`) 과 matching push (`:`) 는 항상 막는다.
+### 명령을 읽는 방식
+
+가드는 셸이 읽듯이 명령을 읽는다. 주석, redirect (`git push origin 2>&1`), 묶음의 끝 (`(cd repo && git push origin develop)`, `{ git push origin }`), background 표시 (`develop&`, `&!`) 는 브랜치 이름으로 치지 않고, 따옴표 안의 기호는 글자로만 본다. 따옴표로 감싼 낱말 (`"git" push`), 값에 공백이 든 전역 옵션 (`git -C "/a b" push`), `heads/develop`, 줄여 쓴 긴 옵션 (`--mirr`, `--recurse-sub check`) 도 push 가 실제로 가는 곳으로 판정한다. 패턴 refspec (`refs/heads/*`) 과 matching push (`:`) 는 항상 막는다.
 
 **확장이 든 push 는 막는다.** remote, 옵션, refspec 에 셸 확장 (`$BRANCH`, `$(...)`, 백틱, `<(...)`, `{a,b}`) 이 있으면 feature 브랜치에서도 막는다 - git 이 무엇을 받을지 가드가 알 수 없어서다. 브랜치 이름을 직접 적거나 `git push -u origin HEAD` 로 쓴다. 예외 하나: refspec 이 통째로 `$(git branch --show-current)`, `$(git rev-parse --abbrev-ref HEAD)`, `$(git symbolic-ref --short HEAD)` 이면 (따옴표가 있든 없든) 현재 브랜치로 읽는다.
 
-**heredoc.** heredoc 본문은 셸에 먹일 글일 수 있어 줄마다 본다. commit message 나 메모의 아포스트로피는 명령을 막지 않지만 `git push origin "$BRANCH"` 같은 스크립트 줄은 막힌다 - 그런 파일은 편집 도구로 쓴다.
+**따옴표 안의 글.** 한 줄짜리 따옴표 글 안의 push (`bash -c 'git push origin feat/x'`, `eval '...'`, ssh 문자열, 배열) 는 가는 곳과 상관없이 막는다 - 바깥 명령으로 꺼내 쓴다. 여러 줄짜리 따옴표 글은 그 자체를 스크립트로 읽고 (따옴표와 주석까지), 그 안의 push 는 하나씩 가는 곳으로 판정한다. 거기서는 push 가 갈 곳을 적어야 한다 - 현재 브랜치에 기대는 push (`git push`, `HEAD`) 는 그 스크립트가 다른 곳에서 돌 수 있어 막는다. `eval` 과 `ssh` 가 이어 붙여 명령으로 만드는 낱말도 같다.
 
-**못 보는 것.** 실행할 때에야 낱말이 정해지는 push (`xargs git push`, `$GIT push`), 같은 명령 안에서 바뀌는 폴더와 브랜치 (`cd 다른-저장소 && git push`, `git checkout develop && git push origin HEAD` 는 명령을 돌리기 전의 폴더와 브랜치로 판정한다), 이름을 적은 feature 브랜치를 보호 브랜치인 upstream 으로 보내는 `push.default=upstream`.
+**heredoc.** heredoc 본문도 같은 방식으로, 셸에 먹일 글일 수 있어 스크립트로 읽는다. commit message 나 메모의 아포스트로피만으로는 명령이 막히지 않는다. 스크립트로 읽을 수 없는 본문은 줄마다 보고, 그래도 push 가 보이는 줄은 막는다. `git push origin "$BRANCH"` 같은 스크립트 줄은 확장이라 막힌다 - 그런 파일은 편집 도구로 쓴다.
 
-`python3 ~/.claude/hooks/git-push-guard.py --self-test` 가 임시 저장소에서 회귀 케이스 423개를 돌린다. `lapbar doctor` 는 그 self-test 와 프로브 4개 (보호 브랜치 push, feature push, `dev` 로의 push, 이름에 `dev` 가 든 feature 브랜치) 를 돈다.
+**git 앞의 설정.** `--config-env`, `-c alias.*`, `-c include.*`, 그리고 push 가 쓰는 저장소, 설정, git 프로그램을 바꿀 수 있는 변수 (`GIT_CONFIG*`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_EXEC_PATH`, `HOME`, `XDG_CONFIG_HOME`) 는 그것이 붙은 git 명령을 전부 막는다 - 다른 곳의 alias 나 설정이 어떤 서브커맨드든 push 로 바꿀 수 있어서다. 그 밖의 `GIT_*` 변수 (`GIT_EDITOR`, `GIT_PAGER`) 는 push 낱말이 든 명령만 막는다.
+
+**셸마다 읽기가 갈리는 자리.** 기호에 붙은 `#` 는 어떤 자리에선 주석이고 어떤 자리에선 패턴의 일부라 (`[[ x =~ (^|#) ]]`, zsh `(a)#b`), 그런 명령은 두 가지로 다 읽어서 어느 쪽이든 보호 브랜치 push 가 보이면 막는다. 이스케이프가 든 `$'...'` 글자는 확장으로 친다.
+
+**못 보는 것.** 실행할 때에야 낱말이 정해지는 push (`xargs git push`, `$GIT push`, `bash -c "git $SUB"`), 같은 명령 안에서 바뀌는 폴더와 브랜치 (`cd 다른-저장소 && git push`, `git checkout develop && git push origin HEAD` 는 명령을 돌리기 전의 폴더와 브랜치로 판정한다), 다른 곳의 셸에 먹이는 heredoc (이쪽 폴더와 브랜치로 판정한다), 다른 이름으로 부르는 git 프로그램 (`git-push`), 이름을 적은 feature 브랜치를 보호 브랜치인 upstream 으로 보내는 `push.default=upstream`. `git config --get alias.x` 는 alias 정의와 똑같이 막힌다.
+
+### 점검
+
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` 가 임시 저장소에서 회귀 케이스 521개를 돌린다. `lapbar doctor` 는 그 self-test 와 프로브 4개 (보호 브랜치 push, feature push, `dev` 로의 push, 이름에 `dev` 가 든 feature 브랜치) 를 돈다.
+
+</details>
+
+## 올릴 때 (Upgrading)
+
+판을 올린 뒤에는 `lapbar install --force` 로 hook, rules, 절차, 스크립트를 함께 갱신한다. `--force` 없는 `lapbar install` 은 패키지와 다른 파일을 그대로 두어서 `lapbar doctor` 의 새 프로브가 FAIL 한다. 덮인 파일은 백업이 남으니 직접 고친 것 (소유자 이름 등) 은 백업에서 다시 반영한다.
+
+**0.3.0 → 0.4.0**
+
+- `dev` 도 보호 브랜치다. Claude 가 `dev` 라는 브랜치를 push 하면 막힌다.
+- `git push origin $BRANCH` 꼴은 feature 브랜치에서도 막힌다 - 이름을 직접 적거나 `HEAD` 를 쓴다.
+- router 도 타입 폴더도 없는 메모리가 `feedback_*.md`, `reference_*.md` 를 루트에 두고 있으면 `STRAY` 와 종료 코드 1 이 난다 - `feedback/`, `reference/` 로 옮기고 `MEMORY.md` 의 링크를 고친다.
+
+**0.2.0 에서**
+
+- `--only hooks --force` 는 hook 만 바꿔서 0.2.0 collect 레인 (`effort: 'low'`) 이 거부된다 - `scripts/lane-workflow.js`, `commands/lane.md`, `rules/subagent-review.md` 를 함께 갱신한다.
+- 직접 만든 저장 workflow 에서 `effort: 'low'` 를 찾아 고친다.
+
+## `lapbar report` 가 재는 것
+
+`lapbar report` 는 `~/.claude/projects/` 의 transcript (jsonl) 를 읽어 요청마다 모델과 토큰 (input, output, cache read / write) 을 모으고 list price 로 값을 매긴다. 보여 주는 절감액은 반사실이다: **같은 서브에이전트 요청, 같은 토큰을 머리 모델 단가로 다시 매긴 값**. before / after 가 필요 없어서 설치 첫날부터 숫자가 나온다.
+
+```bash
+lapbar report                          # 전체 기간
+lapbar report --since <설치한 날>       # hook 을 켠 뒤만
+lapbar report --head claude-opus-5-5   # 추론된 머리 모델이 내 것이 아닐 때
+lapbar report --json                   # 같은 리포트를 JSON 으로
+```
+
+말하는 것과 말하지 않는 것:
+
+- 절감은 머리 모델과 서브에이전트가 돈 모델의 단가 차이다. fable 머리 + opus 서브에이전트는 input, output 에서 2.5배, cache read 에서 1.25배 차이. opus 머리 + opus 서브에이전트는 0. sonnet 머리 + opus 서브에이전트는 음수다 (리포트는 `cost $X more` 로 찍는다).
+- 하네스가 없었어도 같은 호출을 했을 거라고 주장하지 않는다. 서브에이전트마다 컨텍스트를 새로 시작하므로 [전부 머리 모델이 인라인으로] 였다면 토큰이 이 반사실보다 적다. 티어 분할의 가치로 읽지, 절감 보장으로 읽지 않는다.
+- 단가는 공개 list price (`src/lapbar/prices.json`, 모델 7개, 기준일 명시) × 토큰이라 **추정치** 다 (실청구가 아니다). 표에 없는 모델은 양쪽 다 $0 으로 빠진다. 1시간 TTL 캐시 쓰기는 input × 2 (추정). `--prices` 로 바꿀 수 있다.
+- 같은 requestId 는 한 번만 센다 (한 응답이 content block 마다 레코드를 남긴다, output 이 가장 큰 레코드 채택). `<synthetic>` 은 제외. 머리/서브에이전트 분류는 파일 경로 (`<세션>.jsonl` vs `subagents/`) 기준이라 2026-10 이후 transcript 구조를 전제한다.
+- 머리 모델은 `--head` 로 주거나, 없으면 머리 쪽에서 비용이 가장 큰 모델로 추론한다 (출력에 `inferred` 표시).
+
+### 사례 하나: 저자의 숫자
+
+머리 모델 fable, 서브에이전트 97% opus, Workflow 를 많이 쓴 사람의 hook 을 켠 뒤 10일 (2026-10-13 ~ 2026-10-22, `lapbar report --since 2026-10-13 --until 2026-10-22` 한 번 실행):
+
+| 항목 | 값 |
+|---|---|
+| 요청 수 | 17,432 (머리 6,852, 서브에이전트 10,580, 그중 workflow 8,031) |
+| 실제 비용 (list price 추정) | $3,100.75 |
+| 같은 서브에이전트 요청을 머리 단가로 | $4,299.48 |
+| **절감** | **$1,198.73** - 가정 비용 대비 27.9% |
+
+머리 쪽 비용 ($1,930) 은 양쪽이 같으니 서브에이전트 몫만 보면 $2,369 에서 $1,171 로 (× 0.49). 서브에이전트 토큰의 94% 가 cache read 인데 거기서 fable / opus 격차는 1.25배뿐이라, 2.5배만큼 싸지지는 않는다.
+
+<details>
+<summary><strong>문제가 생겼을 때 (Troubleshooting)</strong></summary>
+
+| 증상 | 해결 |
+|------|------|
+| 서브에이전트 호출이 거부된다 | 사유에 무엇이 빠졌는지 적혀 있다. 그 호출에 `model`, `effort` 를 문자열 리터럴로 적는다 (`model: 'opus'`, `effort: 'high'`). `low` 는 거부, fable 은 표지 필요 |
+| feature 브랜치 push 가 `a shell symbol` 사유로 막힌다 | remote, 옵션, refspec 에 확장 (`$BRANCH`, `$(...)`) 이 있다. 브랜치 이름을 직접 적거나 `git push -u origin HEAD` |
+| 명령이 `a git push inside quotes` 사유로 막힌다 | push 가 `bash -c`, `eval`, ssh 문자열 같은 따옴표 글 안에 있다 (여러 줄짜리 글에서는 브랜치를 안 적은 push) - 바깥 명령으로 꺼낸다. push 를 언급한 commit message 라면 `git commit -F <파일>` 로 넘긴다 |
+| push 가 없는 git 명령이 `git config injection` 사유로 막힌다 | 앞에 붙은 변수가 git 이 쓰는 저장소나 설정을 바꿀 수 있다 (`GIT_DIR`, `GIT_CONFIG_*`, `HOME` ...). `git -C <폴더>` 나 config 파일을 쓴다 |
+| 모든 `git push` 가 막히고 사유에 `PUSH_GUARD_EXTRA_BRANCHES` 나 `PUSH_GUARD_EXTRA_PREFIXES` 가 나온다 | 그 변수의 항목이 브랜치 이름이 될 수 없는 값이다. `settings.json` 의 `env` 블록에서 고친다 |
+| 판을 올린 뒤 `lapbar doctor` 의 프로브가 FAIL | `--force` 없는 `lapbar install` 이 옛 hook 을 남겼다. `lapbar install --force` |
+| 세션 시작 때 영어 문장에 `SECRET?` | `token:` 같은 키 낱말 뒤에 6 글자 이상 낱말이 오면 소문자 비밀값처럼 보인다. 콜론을 빼거나 낱말 순서를 바꾼다 |
+| 세션 시작 때 `[check failed]` | 메모리 검사가 못 돌았다 (스크립트 없음, 깨진 `memory-lint.json`, 죽음) - 그 줄에 까닭이 있다. `python3 ~/.claude/scripts/memory-lint.py <메모리 폴더>` 로 전체 출력을 본다 |
+| 0.4.0 으로 올린 뒤 `STRAY` | `feedback_`, `reference_` 파일이 타입 폴더 밖에 있다. `feedback/`, `reference/` 로 옮기고 `MEMORY.md` 의 링크를 고친다 |
+
+</details>
 
 ## 공개본에서 뺀 것
 
@@ -203,7 +268,7 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 ## 개발
 
-```
+```bash
 git clone https://github.com/mysoul7306/lapbar && cd lapbar
 python3 -m unittest discover -s tests
 PYTHONPATH=src python3 -m lapbar.cli --help
@@ -213,11 +278,11 @@ PYTHONPATH=src python3 -m lapbar.cli --help
 
 ## 라이선스
 
-**MIT** - 저작권 표기만 남기면 자유롭게 쓰고 고치고 나누고 팔 수 있다. 전문은 `LICENSE`.
+[MIT](https://github.com/mysoul7306/lapbar/blob/main/LICENSE) - 저작권 표기만 남기면 자유롭게 쓰고 고치고 나누고 팔 수 있다.
 
 **왜 공개했나** - 비싼 모델은 머리로, 싼 모델은 손발로 쓰는 건 그냥 합리적인 소비다. 합리적인 습관은 누구나 묻지 않고 가져갈 수 있어야 해서 공개했고, 라이선스도 MIT 로 뒀다.
 
 ## Credits
 
 - Author and copyright: **rok_root** (license: MIT)
-- Co-author: **Claude** (Anthropic) - the hooks, rules and this tool were built together in Claude Code sessions; commits carry a `Co-Authored-By: Claude` trailer.
+- Co-author: **Claude** (Anthropic) - the hooks, rules and this tool were built together in Claude Code sessions.
