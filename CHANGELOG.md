@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 - unreleased
+## 0.4.0 - 2026-12-22
 
 - `git-push-guard`: **`dev` is protected too**, next to develop / main / master. The whole destination name is matched, so `feat/dev-tools`, a remote named `dev` and a redirect to `/dev/null` still pass. If you push a branch called `dev` from Claude today, that push is now denied.
 - `git-push-guard`: two env values add protected names for repos with other integration branches - `PUSH_GUARD_EXTRA_BRANCHES` (comma-separated exact names) and `PUSH_GUARD_EXTRA_PREFIXES` (comma-separated name heads). Both are empty by default and only add protection. `refs/heads/`, `heads/` and one trailing `*` on a prefix are understood; an entry that cannot be a branch name blocks every git push instead of silently protecting nothing. The deny message lists the names and prefixes in force.
