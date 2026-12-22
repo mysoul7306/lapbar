@@ -59,14 +59,14 @@ The most expensive thing in Claude Code is the head model doing the legwork. Sub
 - **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master / dev, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human. Other integration branches are added by env.
 - **memory hygiene** - `memory-lint-hook.py` checks the memory directory at session start for broken links, public IPs, secrets, router size, and files that are misplaced or that no index points to.
 
-The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (config injection, words that only exist at run time, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 528, model 149). The model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0), and an AST-parser rewrite is the next milestone. The two guards are described in full in the folded sections below.
+The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (config injection, words that only exist at run time, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 540, model 149). The model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0), and an AST-parser rewrite is the next milestone. The two guards are described in full in the folded sections below.
 
 ## What gets installed
 
 | Kind | File | What it does |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | forces model and effort literals, denies effort `low`, the top tier needs a tag. `--self-test` 149 cases |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 528 cases |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 540 cases |
 | hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory (links, index listing, public IPs, secrets, size) and notifies only on problems, most urgent first, once per session. Knows the flat layout and type folders (`feedback/`, `reference/`, an optional `router/`). A check that could not run is reported as `[check failed]`, entries it could not read as `SKIPPED` |
 | hook | `hooks/git-readonly-guard.py` (agent-scoped PreToolUse: Bash, not wired into `settings.json`) | allowlist for read-only git inside the `scout-git` agent: pipes, redirects, write subcommands and unknown options are denied, `--no-ext-diff` is forced. `--self-test` 76 cases |
 | rule | `rules/zsh-pitfalls.md` | silent-failure traps in the Bash tool's zsh (incident-based) |
@@ -188,13 +188,13 @@ The guard reads a command the way a shell does. Comments, redirects (`git push o
 
 **Settings in front of git.** `--config-env`, `-c alias.*`, `-c include.*` and a variable that can change which repository, config or git program a push uses (`GIT_CONFIG*`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_EXEC_PATH`, `HOME`, `XDG_CONFIG_HOME`) block every git command they stand in, because an alias or a config from somewhere else can turn any subcommand into a push. Any other `GIT_*` variable (`GIT_EDITOR`, `GIT_PAGER`) blocks only a command with the word push in it.
 
-**Where shells disagree.** A `#` glued to a symbol is a comment in one place and part of a pattern in another (`[[ x =~ (^|#) ]]`, zsh `(a)#b`), so such a command is read both ways and denied when either reading shows a protected push. A `$'...'` text with an escape in it counts as an expansion, and one with a hex, octal, unicode or control escape next to git or push is refused outright.
+**Where shells disagree.** A `#` glued to a symbol is a comment in one place and part of a pattern in another (`[[ x =~ (^|#) ]]`, zsh `(a)#b`), so such a command is read both ways and denied when either reading shows a protected push. A `$'...'` text with an escape in it counts as an expansion, and one with a letter or digit escape other than the plain ones (`\n`, `\t` and the like) next to git or push is refused outright: shells do not decode those alike (bash reads `\x{74}`, zsh reads `\C-@` as a NUL, and a NUL ends the whole word in one shell and only the quoted part in the other).
 
 **What it does not see.** A push whose words only exist at run time (`xargs git push`, `$GIT push`, `bash -c "git $SUB"`), a folder or branch that changes inside the same command (`cd other-repo && git push`, `git checkout develop && git push origin HEAD` are judged by the folder and branch from before the command), a heredoc fed to a shell somewhere else (judged by the local folder and branch), a git program called by another name (`git-push`), and `push.default=upstream`, which can send a named feature branch to a protected upstream. `git config --get alias.x` is denied like a definition of an alias.
 
 ### Checking it
 
-`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 528 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 540 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
 
 </details>
 
