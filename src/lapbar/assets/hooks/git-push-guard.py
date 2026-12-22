@@ -87,7 +87,7 @@ BRACE_EXPANSION = re.compile(r"\{.*(?:,|\.\.).*\}")
 LINE_END = re.compile(r"(?<!\\)\n|\Z")
 LOOSE_PUSH = re.compile(r"(?<![\w.-])git\b(?:\s+(?:[-$`{]|\d*[<>]|&>|subtree\b)\S*(?:\s+\S+)*?)?\s+push(?![\w./-])")   # a net for a line that cannot be trusted: git, an option, an expansion or a redirect, anything, push
 ANSI_ESCAPE = re.compile(r"\\([xu]\{[0-9a-fA-F]{1,8}\}|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
-EXOTIC_ANSI = re.compile(r"\$'(?:[^'\\]|\\.)*?\\(?![ntrabefvE])[A-Za-z0-9\n]", re.DOTALL)   # $'...' with a letter or digit escape other than the named ones every shell reads alike
+ANSI_PAIR = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|.)", re.DOTALL)   # one escape of a $'...' text, as it is written
 ANSI_NAMED = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}
 CLOBBER = ">!"   # `>! x` redirects to x in zsh, but in bash it writes a file named ! and x stays an argument - ambiguous, so deny
 # The only substitutions that are understood, as a whole refspec: they name the current branch.
@@ -419,10 +419,49 @@ def _ansi(text, cut=True):
     return value.split("\0")[0] if cut else value   # a shell ends the value at a NUL
 
 
+def _wild(escape):
+    """Whether a $'...' escape may stand for a letter, a digit or the end of the word in some shell. Let off are only the forms every
+    shell reads alike and that cannot be either: the named ones, a punctuation mark, and a hex, octal or unicode escape of a control or
+    non-ASCII character (a color code)."""
+    if escape in ANSI_NAMED or not (escape.isalnum() or escape == "\n"):
+        return False
+    if escape[0] in "xuU" and len(escape) > 1:
+        value = int(escape[1:], 16)
+    elif escape[0] in "01234567":
+        value = int(escape, 8) & 0xFF
+    else:
+        return True
+    return not (0 < value < 0x20 or 0x7F <= value <= 0x10FFFF)
+
+
+def _wild_escapes(command):
+    """How many escapes that a shell may read as a letter or as the end of the word are written in $'...' texts, at any depth of
+    wrapping. Nothing is decoded for this: shells do not agree on these forms (bash reads \\x{74} and \\x{174}, zsh reads \\C-@ as a NUL),
+    so the guard counts them instead. Every `$'` opens a text here, also one that only looks like it."""
+    levels, most = [command], 0
+    while "$'" in levels[-1] and len(levels) <= MAX_QUOTING_DEPTH + 1:
+        levels.append(_ansi(levels[-1], cut=False))
+    for level in levels:
+        for text in {level, level.replace("'\"'\"'", "'").replace("'\\''", "'")}:   # 'a'"'"'b' and 'a'\''b': a quote inside single quotes
+            spots = set()
+            for opener in re.finditer(r"\$'", text):
+                closed = ANSI_QUOTED.match(text, opener.start())
+                body = closed.group(1) if closed else text[opener.end():]
+                spots.update(opener.end() + pair.start() for pair in ANSI_PAIR.finditer(body) if _wild(pair.group(1)))
+            most = max(most, len(spots))
+    return most
+
+
 def _pushes(commands):
     """How many of these commands read as a git push that the net (LOOSE_PUSH) shows as well - the two numbers are compared."""
-    return sum(1 for _, words in commands for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i)
-               and LOOSE_PUSH.search(_probe(" ".join(w.source for w in words[i:]))))
+    total = 0
+    for n, (_, words) in enumerate(commands):
+        size = len(words)
+        if size and any(later[:size] == words and [w.source for w in later[size:size + 1]] == ["}"] for _, later in commands[n + 1:n + 21]):
+            continue   # the same command, read once more with `}` as an argument
+        total += sum(1 for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i)
+                     and LOOSE_PUSH.search(_probe(" ".join(w.source for w in words[i:]))))
+    return total
 
 
 def read_script(text, in_heredoc=False, live_comments=False, depth=0):
@@ -585,8 +624,9 @@ def judge(command, cwd):
     alias_reason = alias_push_reason(command, cwd)
     if alias_reason:
         return alias_reason
-    if EXOTIC_ANSI.search(command) and re.search(r"git|push", _probe(command)):
-        return "Blocked: a $'...' text with a letter or digit escape other than the plain ones (\\n, \\t and the like) next to git or push cannot be judged. Write the words out."
+    wild = _wild_escapes(command)
+    if wild > 1 or (wild and re.search(r"git|push", _probe(command))):
+        return "Blocked: $'...' texts with escapes that shells decode differently cannot be judged (two or more of them, or one next to git or push). Write the words out."
     if "git" not in _probe(command):
         return None
     reading = read_script(command)
@@ -1007,6 +1047,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "git --attr-source HEAD push origin develop", "git subtree push --prefix=dist origin main", "git subtree -P dist push origin main", shifts,
                     "(( x = 1 << 2 ))\ngit push origin develop", 'bash -c "true\ngit push"', "ssh host git push", "eval git push", 'bash -c "git push origin \'$B\'\ntrue"',
                     "$'gi\\x{74}' $'pus\\x{68}' origin develop", "$'gi\\0x't $'pus\\0x'h origin develop", "$'gi\\x00x't $'pus\\000x'h origin develop", "$'git\\C-@' push origin develop", "$'git\\M-\\C-@' push origin develop", "$'git\\C-@x' $'push\\C-@x' origin develop", "eval $'gi\\\nt' push origin develop", "eval $'gi\\\nt' $'pus\\\nh' origin develop",
+                    "$'gi\\x{174}' $'pus\\x{168}' origin develop", "$'gi\\x{74' $'pus\\x{68' origin develop", "$'gi\\0\\'x't $'pus\\0\\'x'h origin develop", "echo 'a$' $'gi\\x{174}' $'pus\\x{168}' origin develop", "eval $'gi\\x{f74} pus\\x{f68} origin develop'", "git push origin $'develo\\x{170}'",
                     "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
                     "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop", "$'gi\\x{74}' push origin develop", "git $'pus\\x{68}' origin develop", "timeout 5 $'gi\\x{74}' push origin develop",
                     "[[ x =~ (^|#) ]] && foo ( #b) && git push origin develop", "cat <<'EOF'\nit's\n[[ x =~ (^|#) ]] && git push origin develop\nEOF",
@@ -1018,6 +1059,7 @@ def _reader_cases(case, on_develop, on_feature):
     for command in ("cat <<'EOF'\n# $(git push origin develop)\nEOF", "GIT_EDITOR=true git rebase --continue", "GIT_PAGER=cat git log", "git --no-pager stash push -m wip",
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
                     "printf $'\\x1b[0m'", "grep -c $'\\u00b7|\\u2014' README.md", "while IFS= read -r -d $'\\0' f; do echo $f; done", "sed $'s/\\x1b\\\\[[0-9;]*m//g' out.log",
+                    "git log --oneline | sed $'s/\\x1b\\\\[[0-9;]*m//g'", "git status; printf $'\\033[1mok\\033[0m\\n'", "grep -c $'\\u00b7|\\u2014|\\u2013' README.md", "tr $'\\0' $'\\012' < list", "git push origin feat/x; printf $'\\x1b[0m'",
                     "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
