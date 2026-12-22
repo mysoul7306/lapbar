@@ -35,10 +35,10 @@ Claude Code 에서 가장 비싼 건 **머리 모델이 손발 일까지 하는 
 
 - **model, effort 는 리터럴로** - `subagent-model-guard.py` 가 `Agent`, `Task`, `Workflow` 호출에서 model, effort 의 생략, 변수, 삼항식을 거부한다 (deny). `opus`, `sonnet`, `haiku` 는 표지 없이 (셋 중 무엇을 쓸지는 부르는 세션의 판단), 최상위 모델 (fable) 만 그 호출 안에 허용 표지가 있을 때 통과한다. effort `low` 는 어느 모델이든 거부. 표지, 설정, Workflow 스크립트에서 거부되는 꼴은 [model guard 자세히](#model-guard-자세히) 에.
 - **레인 루프** - `/lane` (머리는 해독, 분해, 종합만; read 는 opus high, collect 는 sonnet medium, refute 는 opus xhigh) 과 `/review-lane` (렌즈 3 → 반박자 2, agent 상한 10) 이 그 배분을 절차로 굳힌다.
-- **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이.
-- **메모리 위생** - `memory-lint-hook.py` 가 세션 시작 때 메모리 디렉토리의 깨진 링크, 공인 IP, 비밀값, 라우터 크기를 점검한다.
+- **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master / dev 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이. 다른 통합 브랜치는 env 로 더한다: [push guard 자세히](#push-guard-자세히).
+- **메모리 위생** - `memory-lint-hook.py` 가 세션 시작 때 메모리 디렉토리의 깨진 링크, 공인 IP, 비밀값, 라우터 크기, 제자리에 없는 파일과 색인에 안 걸린 파일을 점검한다.
 
-두 가드는 **정규식 기반** 이다 - AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (eval, 설정 주입, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 60, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 그래서 `Workflow` 스크립트에 쓰면 안 되는 것은 [Workflow 스크립트에 쓰면 안 되는 것](#workflow-스크립트에-쓰면-안-되는-것) 에 모아 두었다.
+model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (eval, 설정 주입, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 423, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 그래서 `Workflow` 스크립트에 쓰면 안 되는 것은 [Workflow 스크립트에 쓰면 안 되는 것](#workflow-스크립트에-쓰면-안-되는-것) 에 모아 두었다.
 
 ## `lapbar report` 가 재는 것
 
@@ -77,8 +77,8 @@ lapbar report --json                   # 같은 리포트를 JSON 으로
 | 종류 | 파일 | 하는 일 |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | model, effort 리터럴 강제, effort `low` 거부, 상위 티어는 표지 필요. `--self-test` 149 케이스 |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master push deny, fail-closed. `--self-test` 60 케이스 |
-| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검, 문제 있을 때만 알림 |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny, fail-closed. `--self-test` 423 케이스 |
+| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. 알려진 한계: 영어 문장에서 `token:` 같은 키 낱말 뒤에 6 글자 이상 낱말이 오면 `SECRET?` 로 잡힌다 - 콜론을 빼고 쓴다 |
 | hook | `hooks/git-readonly-guard.py` (에이전트 전용 PreToolUse: Bash, `settings.json` 에는 안 들어감) | `scout-git` 에이전트 안에서 읽기 전용 git 만 통과시키는 allowlist: 파이프, 리다이렉트, 쓰기 서브커맨드, 모르는 옵션은 deny, `--no-ext-diff` 강제. `--self-test` 76 케이스 |
 | rule | `rules/zsh-pitfalls.md` | Bash 툴의 zsh 에서 조용히 어긋나는 함정 모음 (실사고 기반) |
 | rule | `rules/security.md` | 출력 위생 - 설정, env, wrapper 를 볼 때 값이 새지 않게 |
@@ -173,6 +173,29 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 `python3 ~/.claude/hooks/subagent-model-guard.py --self-test` 가 회귀 케이스 149개를 돌리고 읽은 env 값을 찍는다. `lapbar doctor` 는 설치된 사본으로 그 self-test 와 프로브 3개 (model 없음, 정상 호출, effort low) 를 돈다. 지금까지 찾아 닫은 숨기기 꼴은 `CHANGELOG.md` 에 있다.
 
 0.2.0 에서 올릴 때는 `lapbar install --force` 로 hook, `scripts/lane-workflow.js`, `commands/lane.md`, `rules/subagent-review.md` 를 함께 갱신한다. `--force` 없는 `lapbar install` 은 패키지와 다른 파일을 그대로 두고 (0.2.0 hook 이 남아 `lapbar doctor` 의 새 프로브가 FAIL), `--only hooks --force` 는 hook 만 바꿔 0.2.0 collect 레인 (`effort: 'low'`) 이 거부된다. 소유자 이름을 고친 사본은 백업에서 다시 반영하고, 직접 만든 저장 workflow 에서 `effort: 'low'` 를 찾아 고친다.
+
+## push guard 자세히
+
+`git-push-guard.py` 는 `develop`, `main`, `master`, `dev` 로 가는 push 를 막는다. 목적지 이름 전체를 견주기 때문에 `feat/dev-tools`, 이름이 `dev` 인 remote, `/dev/null` 로 가는 redirect 는 통과한다.
+
+**보호 이름 더하기** 는 `settings.json` 의 `env` 블록에 적는다 (hook 은 자기 프로세스의 환경을 읽는다 - 명령 앞에 적은 변수는 안 읽는다).
+
+| 키 | 값 | 뜻 |
+|---|---|---|
+| `PUSH_GUARD_EXTRA_BRANCHES` | 쉼표로 나눈 이름, 예: `staging,production` | 이 이름과 정확히 같은 브랜치도 보호 |
+| `PUSH_GUARD_EXTRA_PREFIXES` | 쉼표로 나눈 이름 머리, 예: `release_` | 이 글자로 시작하는 이름을 전부 보호 (`release_2026` 은 막고 `feat/release_x` 는 안 막는다) |
+
+둘 다 기본은 빈 값이고 이름을 더하기만 한다 - 기본 네 이름은 뺄 수 없다. 항목은 `refs/heads/staging`, `heads/staging` 꼴로 적어도 되고, 접두 끝의 `*` 하나는 떼고 읽는다 (`release_*` = `release_`). 브랜치 이름이 될 수 없는 항목 (공백, `*`, `?`, `[`, `~`, `^`, `:`, 역슬래시가 남은 것) 은 조용히 아무것도 못 막는 설정이라, 고칠 때까지 git push 를 전부 막고 사유에 변수 이름과 항목을 보여 준다. 다른 git 명령은 그대로다.
+
+**명령을 읽는 방식.** 가드는 셸이 읽듯이 명령을 읽는다. 주석, redirect (`git push origin 2>&1`), 묶음의 끝 (`(cd repo && git push origin develop)`, `{ git push origin }`), background 표시 (`develop&`, `&!`) 는 브랜치 이름으로 치지 않고, 따옴표 안의 기호는 글자로만 본다. 따옴표로 감싼 낱말 (`"git" push`), 값에 공백이 든 전역 옵션 (`git -C "/a b" push`), `heads/develop`, 줄여 쓴 긴 옵션 (`--mirr`, `--recurse-sub check`) 도 push 가 실제로 가는 곳으로 판정한다. 패턴 refspec (`refs/heads/*`) 과 matching push (`:`) 는 항상 막는다.
+
+**확장이 든 push 는 막는다.** remote, 옵션, refspec 에 셸 확장 (`$BRANCH`, `$(...)`, 백틱, `<(...)`, `{a,b}`) 이 있으면 feature 브랜치에서도 막는다 - git 이 무엇을 받을지 가드가 알 수 없어서다. 브랜치 이름을 직접 적거나 `git push -u origin HEAD` 로 쓴다. 예외 하나: refspec 이 통째로 `$(git branch --show-current)`, `$(git rev-parse --abbrev-ref HEAD)`, `$(git symbolic-ref --short HEAD)` 이면 (따옴표가 있든 없든) 현재 브랜치로 읽는다.
+
+**heredoc.** heredoc 본문은 셸에 먹일 글일 수 있어 줄마다 본다. commit message 나 메모의 아포스트로피는 명령을 막지 않지만 `git push origin "$BRANCH"` 같은 스크립트 줄은 막힌다 - 그런 파일은 편집 도구로 쓴다.
+
+**못 보는 것.** 실행할 때에야 낱말이 정해지는 push (`xargs git push`, `$GIT push`), 같은 명령 안에서 바뀌는 폴더와 브랜치 (`cd 다른-저장소 && git push`, `git checkout develop && git push origin HEAD` 는 명령을 돌리기 전의 폴더와 브랜치로 판정한다), 이름을 적은 feature 브랜치를 보호 브랜치인 upstream 으로 보내는 `push.default=upstream`.
+
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` 가 임시 저장소에서 회귀 케이스 423개를 돌린다. `lapbar doctor` 는 그 self-test 와 프로브 4개 (보호 브랜치 push, feature push, `dev` 로의 push, 이름에 `dev` 가 든 feature 브랜치) 를 돈다.
 
 ## 공개본에서 뺀 것
 
