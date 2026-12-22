@@ -22,6 +22,8 @@ Warnings (soft) = DUP (two or more router links to the same file, inside one cha
     it is not checked, the rest of the run goes on. The result line ends with the number of skipped entries, the exit code does not change),
   not-listed summary (type folders without a router - number of files level 1 does not link), WIKI?,
   size (level 1 = 10,000B for the Global memory (the one with IDENTITY.md), 22,000B for a Local one / 20,000B per router chapter).
+Values the secret check skips: one that starts with `$` (a variable), one with `<`, wrapper, masked, REDACTED or placeholder in it,
+  and the stock words changeit, postgres, password. A key may be quoted or bold and the value may sit in backticks; in those shapes only a value with a letter and a digit is reported.
 Prose exception of the secret check: "key: word" is skipped only when the value is all lowercase letters and Korean text follows.
   Limit: in an English sentence, a key word (secret, token, password ...) followed by a colon and a word of 6 or more letters is reported as SECRET?,
   because a lowercase secret with a note after it looks the same. Drop the colon or reorder the words to avoid it.
@@ -34,6 +36,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 ap = argparse.ArgumentParser()
 ap.add_argument('dirs', nargs='+')
@@ -55,8 +58,8 @@ def allowed(ip):
 
 
 PRIV = re.compile(r'^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|255\.|169\.254\.)')
-IP = re.compile(r'(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])')
-SEC = re.compile(r'(?i)(password|passwd|pgpassword|_pw\b|secret|token|api[_-]?key|access[_-]?key)\s*([=:])\s*[\'"]?([A-Za-z0-9!@#$%^&*._/+-]{6,})')
+IP = re.compile(r'(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\d|\.\d)')
+SEC = re.compile(r'(?i)(password|passwd|pgpassword|_pw\b|secret|token|api[_-]?key|access[_-]?key)([\'"`*]{0,3})\s*([=:])(\*{0,2})\s*([\'"`]?)([A-Za-z0-9!@#$%^&*._/+-]{6,})')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}')
 LINK = re.compile(r'\]\(([^)#\s]+)')
 ROUTER_WARN = 20000
@@ -132,7 +135,12 @@ def is_redirect_stub(path):
 
 
 def local_links(text):
-    return [l for l in LINK.findall(text) if not l.startswith('http')]
+    return [l for l in LINK.findall(text) if not l.startswith(('http://', 'https://'))]
+
+
+def nfc(path):
+    """One spelling for a name: a link written in NFC finds a file that macOS stored in NFD, but the two strings differ."""
+    return unicodedata.normalize('NFC', path)
 
 
 DIRS = [os.path.abspath(os.path.expanduser(x)) for x in a.dirs]
@@ -173,7 +181,7 @@ def check_structure(d, live, routers):
     tails = {}
     l1_path = os.path.join(d, 'MEMORY.md')
     level1 = read(l1_path) if os.path.exists(l1_path) and l1_path not in UNREAD[d] else ''
-    l1_targets = {os.path.normpath(os.path.join(d, l)) for l in local_links(level1)}
+    l1_targets = {nfc(os.path.normpath(os.path.join(d, l))) for l in local_links(level1)}
     primary = {}
     for r in routers:
         t = read(r)
@@ -183,7 +191,7 @@ def check_structure(d, live, routers):
         for l in links:
             tgt = os.path.normpath(os.path.join(os.path.dirname(r), l))
             if os.path.exists(tgt):
-                primary.setdefault(tgt, []).append(rname[:-3])
+                primary.setdefault(nfc(tgt), []).append(rname[:-3])
             else:
                 bad.append(l)
         size = os.path.getsize(r)
@@ -205,7 +213,8 @@ def check_structure(d, live, routers):
             residue = SOURCE_MARK.sub('', tail).strip(',-')
             if len(tail) >= TAIL_MIN and len(residue) >= 8:
                 tails.setdefault(tail, []).append(f'{rname[:-3]}:{i}')
-        if rname not in level1:
+        # the whole path, not a piece of a longer one (feedback/router/x.md does not name router/x.md); an unreadable MEMORY.md names nothing either way
+        if l1_path not in UNREAD[d] and not re.search(r'(?<![\w./-])(?:\./)?' + re.escape(nfc(rname)), nfc(level1)):
             print(f'  ROUTER-UNLISTED {rname}'); hard += 1
     for tail, where in tails.items():
         if len(where) > 1:
@@ -229,18 +238,18 @@ def check_structure(d, live, routers):
             continue
         if is_redirect_stub(f):
             continue
-        owners = primary.get(f, [])
+        owners = primary.get(nfc(f), [])
         if len(owners) > 1:
             print(f'  DUP {name} {",".join(owners)}')
         if parent == d and type_dirs and routers:
             # root file of the type-folder layout (todo_, project_ ...): a level 1 link or a router line is enough
-            if not owners and f not in l1_targets:
+            if not owners and nfc(f) not in l1_targets:
                 print(f'  UNLISTED {name}'); hard += 1
-        elif root_router or parent in router_dirs:
+        elif root_router or parent in router_dirs or (routers and parent != d):
             if not owners:
                 print(f'  UNLISTED {name}'); hard += 1
         elif not routers and (parent == d or in_type_dir):
-            if f not in l1_targets:
+            if nfc(f) not in l1_targets:
                 root_unlisted.append(name)
     if root_unlisted:
         print(f'- not listed {len(root_unlisted)} file(s) (MEMORY.md does not link them - warning): {", ".join(root_unlisted[:5])}{" ..." if len(root_unlisted) > 5 else ""}')
@@ -294,14 +303,14 @@ for d in DIRS:
             dm = re.search(r'^description:\s*(.+)$', m.group(1), re.M)
 
             def _dates(x):
-                out = [(int(mo), int(dd)) for _, mo, dd in re.findall(r'(2026)-(\d{2})-(\d{2})', x)]
-                out += [(int(mo), int(dd)) for mo, dd in re.findall(r'(?<![\d/.:-])(\d{1,2})/(\d{1,2})(?![\d/%])', x) if 1 <= int(mo) <= 12 and 1 <= int(dd) <= 31]
+                out = [(int(yy), int(mo), int(dd)) for yy, mo, dd in re.findall(r'(20\d{2})-(\d{2})-(\d{2})', x)]
+                out += [(changed.tm_year, int(mo), int(dd)) for mo, dd in re.findall(r'(?<![\d/.:-])(\d{1,2})/(\d{1,2})(?![\d/%])', x) if 1 <= int(mo) <= 12 and 1 <= int(dd) <= 31]
                 return out
             if dm:
-                mt = time.localtime(os.path.getmtime(f)); mtd = (mt.tm_mon, mt.tm_mday)
+                changed = time.localtime(os.path.getmtime(f)); mtd = (changed.tm_year, changed.tm_mon, changed.tm_mday)
                 dd, bd = _dates(dm.group(1)), [x for x in _dates('\n'.join(l for l in t[m.end():].split('\n') if not l.lstrip().startswith('>'))) if x <= mtd]
                 if dd and bd and max(bd) > max(dd):
-                    print(f'  DESC-STALE {name} description latest {max(dd)[0]}/{max(dd)[1]} < body latest {max(bd)[0]}/{max(bd)[1]}')
+                    print(f'  DESC-STALE {name} description latest {max(dd)[1]}/{max(dd)[2]} < body latest {max(bd)[1]}/{max(bd)[2]}')
         c = {'dash': t.count('—') + t.count('–'), 'middle-dot': t.count('·'), 'corner-bracket': t.count('「') + t.count('」')}
         c = {k: v for k, v in c.items() if v}
         if c and a.style:
@@ -315,10 +324,12 @@ for d in DIRS:
                     continue
                 print(f'  IP {rel(f)}:{i} {o[0]}.x.x.x'); hard += 1
             for m in SEC.finditer(l):
-                v = m.group(3)
-                if re.search(r'[<$]|wrapper|masked|REDACTED|\uc608\uc2dc|placeholder', v, re.I) or v in ('changeit', 'postgres', 'password'):
+                v = m.group(6)
+                if (m.group(2) or m.group(4) or m.group(5) == '`') and not (re.search(r'[A-Za-z]', v) and re.search(r'\d', v)):
+                    continue  # a quoted or bold key, a value in backticks: mostly prose, so only a value with a letter and a digit counts
+                if v.startswith('$') or re.search(r'<|wrapper|masked|REDACTED|\uc608\uc2dc|placeholder', v, re.I) or v in ('changeit', 'postgres', 'password'):
                     continue
-                if m.group(2) == ':' and re.fullmatch(r'[a-z]+', v) and re.match(r'\s*[\uac00-\ud7a3]', l[m.end():]):
+                if m.group(3) == ':' and re.fullmatch(r'[a-z]+', v) and re.match(r'\s*[\uac00-\ud7a3]', l[m.end():]):
                     continue  # prose: a lowercase word after the colon, then Korean text
                 print(f'  SECRET? {rel(f)}:{i} {m.group(1)}=<len {len(v)}>'); hard += 1
             if JWT.search(l):

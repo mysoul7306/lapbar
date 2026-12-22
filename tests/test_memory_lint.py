@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -225,7 +227,65 @@ class FlatRouterCase(LintCase):
         for path in (memory / "MEMORY.md", folder):
             path.chmod(0)
             self.addCleanup(path.chmod, 0o700)
-        self.check(memory, 1, "  SKIPPED MEMORY.md (PermissionError", "  SKIPPED misc (PermissionError", "=== result: ")
+        # an index that cannot be read names nothing either way: its chapters are not reported, and skipped entries keep the exit code
+        self.check(memory, 0, "  SKIPPED MEMORY.md (PermissionError", "  SKIPPED misc (PermissionError", "=== result: ",
+                   absent=["ROUTER-UNLISTED"])
+
+    def test_public_ip_at_the_end_of_a_sentence_is_hard(self):
+        memory = flat(self.tmp)
+        note(memory, "feedback_a", body=f"The host is {DOC_IP}.\n")
+        out = self.check(memory, 1, "  IP ")
+        self.assertNotIn(DOC_IP, out)
+        for harmless in ("version 1.2.3.4.5 of the tool", "the gateway is 10.0.0.5.", "see 192.168.0.9, then retry"):
+            with self.subTest(text=harmless):
+                note(memory, "feedback_a", body=harmless + "\n")
+                self.check(memory, 0, absent=["  IP "])
+        note(memory, "feedback_a", body=f"The host is {DOC_IP}.\n")
+        self.check(memory, 0, absent=["  IP "], extra=["--allow-ip", DOC_IP])
+
+    def test_secret_shapes_around_the_key_and_the_value(self):
+        memory = flat(self.tmp)
+        key, value = "pass" + "word", "hunter" + "2abc"  # a sample, not a credential
+        shapes = (f"{key}: Pa$$w0rd" + "99", f"{key}: `{value}`", '{"%s": "%s"}' % (key, value), f"**{key}**: {value}", f"**{key}:** {value}")
+        for body in shapes:
+            with self.subTest(shape=body.replace(value, "<value>")):
+                note(memory, "feedback_a", body=body + "\n")
+                out = self.check(memory, 1, "  SECRET? ")
+                self.assertNotIn(value, out)
+        prose = (f"{key}: $DB_" + "PASSWORD", f"**{key}**: stored in the keychain", f"{key}=`Keychain` item", f"`{key}`: see the wrapper")
+        for body in prose:
+            with self.subTest(prose=body):
+                note(memory, "feedback_a", body=body + "\n")
+                self.check(memory, 0, absent=["SECRET?"])
+
+    def test_chapter_path_is_matched_whole_and_http_names_are_local(self):
+        memory = flat(self.tmp)
+        write(memory / "MEMORY.md", "# G\n- [other](feedback/router/environment.md)\n")
+        self.check(memory, 1, "  ROUTER-UNLISTED router/environment.md", "  BROKEN feedback/router/environment.md")
+        write(memory / "MEMORY.md", "# G\n- [env](./router/environment.md)\n- [n](http_notes.md)\n- [w](https://example.org/x.md)\n")
+        self.check(memory, 1, "  BROKEN http_notes.md", "=== result: 1 issue(s)", absent=["ROUTER-UNLISTED"])
+
+    def test_two_lines_for_one_file_in_one_chapter_warn(self):
+        memory = flat(self.tmp)
+        chapter(memory, "router/environment", "- [a](../feedback_a.md) - first\n- [a again](../feedback_a.md) - second\n")
+        self.check(memory, 0, "  DUP feedback_a.md router/environment,router/environment")
+
+    def test_file_name_stored_decomposed_is_found_by_a_composed_link(self):
+        memory = flat(self.tmp)
+        composed = "feedback_\ud55c\uae00.md"
+        decomposed = unicodedata.normalize("NFD", composed)
+        write(memory / decomposed, FRONTMATTER.format(name="feedback_k", kind="feedback") + "body")
+        if not (memory / composed).exists() or composed in os.listdir(memory):
+            self.skipTest("this file system does not keep a decomposed name next to a composed lookup")
+        chapter(memory, "router/environment", f"- [a](../feedback_a.md) - x\n- [k](../{composed}) - y\n")
+        self.check(memory, 0, absent=["UNLISTED", "BROKEN"])
+
+    def test_description_date_of_another_year_is_compared(self):
+        memory = flat(self.tmp)
+        last_year = time.localtime().tm_year - 1
+        write(memory / "feedback_a.md", f"---\nname: feedback_a\ndescription: state as of {last_year}-12-30\nmetadata:\n  type: feedback\n---\n"
+              f"{last_year + 1}-01-01 changed again\n")
+        self.check(memory, 0, f"  DESC-STALE feedback_a.md description latest 12/30 < body latest 1/1", extra=["--desc-dates"], days="1")
 
     def test_size_lines(self):
         memory = flat(self.tmp)
@@ -270,6 +330,16 @@ class TypeFolderCase(LintCase):
         self.check(memory, 0)
         out = self.check(memory, 1, extra=["--archive"])
         self.assertEqual(out.count("  IP "), 2, out)
+
+    def test_router_in_one_type_folder_still_lists_the_other(self):
+        memory = self.tmp / "memory"
+        write(memory / "MEMORY.md", "# G\n- [f](feedback/router/environment.md)\n")
+        chapter(memory, "feedback/router/environment", "- [a](../feedback_a.md) - x\n")
+        note(memory / "feedback", "feedback_a")
+        note(memory / "reference", "reference_new", kind="reference")
+        self.check(memory, 1, "  UNLISTED reference/reference_new.md", "=== result: 1 issue(s)")
+        chapter(memory, "feedback/router/environment", "- [a](../feedback_a.md) - x\n- [n](../../reference/reference_new.md) - y\n")
+        self.check(memory, 0, absent=["UNLISTED"])
 
     def test_public_ip_in_type_folder_is_hard(self):
         memory = typed(self.tmp)
@@ -474,11 +544,29 @@ class HookCase(LintCase):
         self.assertEqual(source.count("TIMEOUT = 4 "), 1)
         quick = self.tmp / "hook.py"
         write(quick, source.replace("TIMEOUT = 4 ", "TIMEOUT = 1 "))
+        # no flush: the hook runs the lint unbuffered, so these lines must not wait in a pipe buffer
         write(self.home / ".claude/scripts/memory-lint.py",
-              "import time\nprint('  IP memory/a.md:3 198.x.x.x\\n  IP memory/b.m', end='', flush=True)\ntime.sleep(30)\n")
+              "import time\nprint('  IP memory/a.md:3 198.x.x.x\\n  IP memory/b.m', end='')\ntime.sleep(30)\n")
         lines = self.context("s1", quick).splitlines()
         self.assertIn("[check failed] timeout 1s", lines[0])
         self.assertEqual(lines[1:], ["IP memory/a.md:3 198.x.x.x"])  # the line cut in the middle is dropped
+
+    def test_allowed_ip_from_the_config_reaches_the_lint(self):
+        memory = flat(self.home / ".claude")
+        note(memory, "feedback_a", body=f"The host is {DOC_IP} today\n")
+        self.assertIn("IP .claude/memory/feedback_a.md", self.context("s1"))
+        self.configure(allow_ip=[DOC_IP])
+        self.assertEqual(self.context("s2"), "")
+
+    def test_without_a_session_id_the_problem_is_told_every_time(self):
+        self.broken_memory()
+        env = {**{k: v for k, v in os.environ.items() if k != "MEMORY_LINT_SKIP_DIRS"}, "HOME": str(self.home)}
+        for payload in (json.dumps({"cwd": str(self.project)}), "not json"):
+            for _ in range(2):
+                with self.subTest(payload=payload[:12]):
+                    done = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True,
+                                          encoding="utf-8", env=env, cwd=self.project)
+                    self.assertIn("BROKEN gone.md", done.stdout)
 
     def test_missing_lint_is_a_failed_check_only_with_a_memory(self):
         (self.home / ".claude/scripts/memory-lint.py").unlink()
