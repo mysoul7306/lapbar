@@ -35,10 +35,10 @@ The most expensive thing in Claude Code is the head model doing the legwork. Sub
 
 - **model and effort must be literals** - `subagent-model-guard.py` denies an `Agent` / `Task` / `Workflow` call whose model or effort is missing, a variable or a ternary. `opus`, `sonnet` and `haiku` need no tag (which one to use is left to the calling session); the top tier (fable) passes only with an approval tag inside that same call. Effort `low` is denied for every model. Tags, settings and the constructs refused in Workflow scripts: [The model guard in detail](#the-model-guard-in-detail).
 - **lane loop** - `/lane` (the head only decodes, decomposes and synthesizes; read is opus high, collect is sonnet medium, refute is opus xhigh) and `/review-lane` (3 lenses → 2 refuters, agent cap 10) turn that split into a procedure.
-- **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human.
-- **memory hygiene** - `memory-lint-hook.py` checks the memory directory for broken links, public IPs, secrets and router size at session start.
+- **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master / dev, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human. Other integration branches are added by env: [The push guard in detail](#the-push-guard-in-detail).
+- **memory hygiene** - `memory-lint-hook.py` checks the memory directory at session start for broken links, public IPs, secrets, router size, and files that are misplaced or that no index points to.
 
-Both guards are **regex-based**: a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (eval, config injection, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 60, model 149), and the model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0); an AST-parser rewrite is the next milestone. What that means for `Workflow` scripts is listed in [What a Workflow script may not contain](#what-a-workflow-script-may-not-contain).
+The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (eval, config injection, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 423, model 149), and the model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0); an AST-parser rewrite is the next milestone. What that means for `Workflow` scripts is listed in [What a Workflow script may not contain](#what-a-workflow-script-may-not-contain).
 
 ## What `lapbar report` measures
 
@@ -77,8 +77,8 @@ Head-side cost ($1,930) is the same on both sides, so the subagent share alone w
 | Kind | File | What it does |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | forces model and effort literals, denies effort `low`, the top tier needs a tag. `--self-test` 149 cases |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master push, fail-closed. `--self-test` 60 cases |
-| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory, notifies only on problems |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 423 cases |
+| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory (links, index listing, public IPs, secrets, size) and notifies only on problems, most urgent first, once per session. Knows the flat layout and type folders (`feedback/`, `reference/`, an optional `router/`). A check that could not run is reported as `[check failed]`, entries it could not read as `SKIPPED`. Known limit: in English text a key word such as `token:` followed by a word of 6 or more letters is reported as `SECRET?` - drop the colon to avoid it |
 | hook | `hooks/git-readonly-guard.py` (agent-scoped PreToolUse: Bash, not wired into `settings.json`) | allowlist for read-only git inside the `scout-git` agent: pipes, redirects, write subcommands and unknown options are denied, `--no-ext-diff` is forced. `--self-test` 76 cases |
 | rule | `rules/zsh-pitfalls.md` | silent-failure traps in the Bash tool's zsh (incident-based) |
 | rule | `rules/security.md` | output hygiene - keep values from leaking when you read config, env, wrappers |
@@ -173,6 +173,29 @@ Division after an identifier, a number, `]` or a non-header `)` is read as divis
 `python3 ~/.claude/hooks/subagent-model-guard.py --self-test` runs 149 regression cases and prints the env values it found. `lapbar doctor` runs that self-test and three probes (missing model, valid call, effort low) against the installed copy. The hidden-call shapes found so far are listed in `CHANGELOG.md`.
 
 Upgrading from 0.2.0: run `lapbar install --force` so the hook, `scripts/lane-workflow.js`, `commands/lane.md` and `rules/subagent-review.md` move together. A plain `lapbar install` keeps every file that differs from the package (the 0.2.0 hook stays and `lapbar doctor` fails the new probe), and `--only hooks --force` updates the hook alone, after which the 0.2.0 collect lane (`effort: 'low'`) is denied. Re-apply any owner-name edits from the backup, then grep your own saved workflows for `effort: 'low'`.
+
+## The push guard in detail
+
+`git-push-guard.py` denies a push that goes to `develop`, `main`, `master` or `dev`. The whole destination name is compared, so `feat/dev-tools`, a remote named `dev` and a redirect to `/dev/null` pass.
+
+**More protected names** go in the `env` block of `settings.json` (the hook reads its own environment, not variables typed in front of a command):
+
+| Key | Value | Meaning |
+|---|---|---|
+| `PUSH_GUARD_EXTRA_BRANCHES` | comma-separated names, e.g. `staging,production` | these exact names are protected too |
+| `PUSH_GUARD_EXTRA_PREFIXES` | comma-separated name heads, e.g. `release_` | every name that starts with one of them is protected (`release_2026` yes, `feat/release_x` no) |
+
+Both are empty by default and only add names - the four built-in ones cannot be removed. Entries may be written as `refs/heads/staging` or `heads/staging`, and a prefix may end in one `*` (`release_*` means `release_`). An entry that cannot be a branch name (a blank, `*`, `?`, `[`, `~`, `^`, `:` or a backslash left in it) would protect nothing without a word, so it blocks every git push until it is fixed; the message names the variable and the entry. Other git commands are not affected.
+
+**How a command is read.** The guard reads a command the way a shell does. Comments, redirects (`git push origin 2>&1`), group ends (`(cd repo && git push origin develop)`, `{ git push origin }`) and background marks (`develop&`, `&!`) are not part of a branch name, and a symbol inside quotes is only a letter. Quoted words (`"git" push`), global options whose value contains a blank (`git -C "/a b" push`), `heads/develop` and shortened long options (`--mirr`, `--recurse-sub check`) are judged by where the push really goes. Pattern refspecs (`refs/heads/*`) and a matching push (`:`) are always denied.
+
+**Expansions are denied.** A push whose remote, options or refspec contain a shell expansion (`$BRANCH`, `$(...)`, backticks, `<(...)`, `{a,b}`) is denied, even on a feature branch, because the guard cannot know what git will receive. Write the branch name out, or use `git push -u origin HEAD`. One exception: a refspec that is exactly `$(git branch --show-current)`, `$(git rev-parse --abbrev-ref HEAD)` or `$(git symbolic-ref --short HEAD)`, quoted or not, is read as the current branch.
+
+**Heredocs.** A heredoc body is checked line by line, because it may be fed to a shell. An apostrophe in a commit message or a note does not block the command, but a script line such as `git push origin "$BRANCH"` does: write such files with the editor tool instead.
+
+**What it does not see.** A push whose words only exist at run time (`xargs git push`, `$GIT push`), a folder or branch that changes inside the same command (`cd other-repo && git push`, `git checkout develop && git push origin HEAD` are judged by the folder and branch from before the command), and `push.default=upstream`, which can send a named feature branch to a protected upstream.
+
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 423 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
 
 ## What was removed from the public release
 
