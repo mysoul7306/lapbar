@@ -5,12 +5,14 @@ import argparse
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
@@ -24,6 +26,23 @@ OPUS = "claude-opus-5-5"
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 MYSTERY = "claude-mystery-9"
+CURRENT_MODELS = ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6")
+FIVE_MINUTE_WRITE, ONE_HOUR_WRITE = 1.25, 2  # list price of a cache write, as a multiple of input
+
+
+def price(inp, out, cache_read):
+    return {"input": inp, "output": out, "cache_read": cache_read, "cache_write": inp * FIVE_MINUTE_WRITE}
+
+
+# The calculation tests run on this table, so a price change in the package cannot break them.
+TEST_PRICES = {"as_of": "2026-01-02", "note": "test table", "models": {
+    FABLE: price(10, 50, 0.25), OPUS: price(4, 20, 0.2), SONNET: price(2, 10, 0.2), HAIKU: price(0.1, 0.5, 0.01),
+    "claude-opus-5": price(5, 25, 0.5), "claude-opus-4-8": price(5, 25, 0.5)}}
+
+
+def load_test_prices(override=None):
+    with mock.patch("lapbar.pricing._read_packaged", return_value=TEST_PRICES):
+        return load_prices(override)
 
 
 def assistant(rid, model, ts, inp=0, cw=0, cr=0, out=0, effort=None, cw_1h=None):
@@ -84,7 +103,7 @@ def parse(argv):
 
 def run_report(root: Path, *argv):
     out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
+    with redirect_stdout(out), redirect_stderr(err), mock.patch.object(report, "load_prices", load_test_prices):
         code = report.run(parse(["--projects-dir", str(root), *argv]))
     return code, out.getvalue(), err.getvalue()
 
@@ -129,7 +148,7 @@ class ReportTest(unittest.TestCase):
 
     def test_counterfactual_formula(self):
         data, _ = self.report_json("--since", "2026-10-13")
-        prices = load_prices()
+        prices = load_test_prices()
         fable, opus = prices.models[FABLE], prices.models[OPUS]
         head = cost_usd({"input_tokens": 100, "cache_creation_input_tokens": 1000,
                          "cache_read_input_tokens": 10000, "output_tokens": 20}, fable)
@@ -265,7 +284,7 @@ class ReportReviewFixesTest(unittest.TestCase):
 
 class PricingTest(unittest.TestCase):
     def test_normalize_and_resolve(self):
-        prices = load_prices()
+        prices = load_test_prices()
         self.assertEqual(normalize_model_id("Opus-5-5"), OPUS)
         cases = {
             "opus": OPUS, "fable": FABLE, "sonnet": SONNET, "haiku": HAIKU,
@@ -278,12 +297,60 @@ class PricingTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(prices.resolve(raw), expected)
 
-    def test_packaged_table(self):
+    def test_model_ids_of_other_platforms(self):
+        cases = {
+            "us.anthropic.claude-opus-5-5-20261001-v1:0": OPUS, "anthropic.claude-opus-5-5": OPUS,
+            "global.anthropic.claude-opus-5-5": OPUS, "us-gov.anthropic.claude-opus-5-5-v1": OPUS,
+            "anthropic.claude-opus-5-5-v1:0[1m]": OPUS, "claude-opus-5-5@20261001": OPUS,
+            "claude-opus-5-5@20261001[1m]": OPUS, "eu.anthropic.claude-opus-4-8-v2:10": "claude-opus-4-8",
+        }
+        prices = load_test_prices()
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(prices.resolve(raw), expected)
+        for raw in ("claude-opus-5-5-latest", "us.other.claude-opus-5-5", "anthropic.claude-opus-3-v1:0",
+                    "claude-opus-5-5@2026", "claude-opus-5-5-v1:0:200k"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(prices.resolve(raw))
+
+    def test_price_file_keys_that_normalize_to_one_model_keep_the_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            override = Path(tmp) / "prices.json"
+            override.write_text(json.dumps({"models": {
+                "us.anthropic.claude-opus-5-5": price(7, 7, 7), "global.anthropic.claude-opus-5-5": price(9, 9, 9),
+            }}), encoding="utf-8")
+            prices = load_test_prices(str(override))
+        self.assertEqual(prices.rate(OPUS)["input"], 9)
+        self.assertEqual(len(prices.models), len(TEST_PRICES["models"]), "no key of its own per region")
+
+    def test_version_in_the_name_of_another_model_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            override = Path(tmp) / "prices.json"
+            override.write_text(json.dumps({"models": {
+                "other-v3": price(1, 1, 1), "other-v4": price(9, 9, 9)}}), encoding="utf-8")
+            prices = load_test_prices(str(override))
+        self.assertEqual((prices.rate("other-v3")["input"], prices.rate("other-v4")["input"]), (1, 9))
+        for raw in ("other-v5", "other", "other-v3:0", "claude-opus-5-5-v1", "claude-opus-5-5-v1:0"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(prices.resolve(raw))
+
+    def test_packaged_table_has_the_expected_shape(self):
         prices = load_prices()
-        self.assertEqual(prices.as_of, "2026-10-06")
-        self.assertEqual(prices.models[FABLE]["cache_write"], prices.models[FABLE]["input"] * 1.25)
-        self.assertEqual(prices.models[FABLE]["cache_write_1h"], prices.models[FABLE]["input"] * 2)
+        self.assertRegex(prices.as_of, re.compile(r"^\d{4}-\d{2}-\d{2}$"))
         self.assertIn("estimate", prices.note)
+        for model, rate in prices.models.items():
+            with self.subTest(model=model):
+                self.assertTrue(all(value > 0 for value in rate.values()), rate)
+                self.assertLess(rate["cache_read"], rate["input"])
+                self.assertAlmostEqual(rate["cache_write"], rate["input"] * FIVE_MINUTE_WRITE)
+                self.assertAlmostEqual(rate["cache_write_1h"], rate["input"] * ONE_HOUR_WRITE)
+
+    def test_current_models_are_priced(self):
+        prices = load_prices()
+        for model in CURRENT_MODELS:
+            with self.subTest(model=model):
+                self.assertEqual(prices.resolve(model), model)
+                self.assertGreater(cost_usd({"input_tokens": 1000}, prices.rate(model)), 0)
 
 
 if __name__ == "__main__":

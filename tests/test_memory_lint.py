@@ -1,14 +1,17 @@
 """Tests for the memory lint script and the SessionStart hook that runs it.
 
 Each case builds a small memory folder in a temporary directory and runs the packaged
-script as a subprocess. The hook cases also use a temporary HOME, so neither the real
-~/.claude nor the hook's state file is touched. No network.
+script as a subprocess. The hook cases copy the hook and the lint into a temporary install
+root and use a temporary HOME, so neither the real ~/.claude nor the hook's state file is
+touched. Under that HOME python always starts as sys.executable: a version manager's shim
+would set itself up again in the empty folder. No network.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +30,7 @@ LEVEL1 = "# G\n- [env](router/environment.md) - environment\n"
 LEVEL1_TWO = LEVEL1 + "- [sec](router/security.md) - security\n"
 LEVEL1_TYPED = "# G\n- env: [f](feedback/router/environment.md) [r](reference/router/environment.md)\n"
 DOC_IP = "198.51.100.7"  # TEST-NET-2, reserved for documentation
+DNS_IP = "8.8.4.4"  # allowed by default, like 8.8.8.8
 # The Korean marks the lint also reads, as escapes (same as in the script).
 STUB_MARKS = ("> Moved:", "> \uc774\ub3d9:")
 AUX_HEADINGS = ("## Neighbor chapter lessons (names only)", "## \uc774\uc6c3 \uc7a5 \uad50\ud6c8 (names only)")
@@ -50,6 +54,19 @@ def run_lint(memory, *extra, days="0"):
     done = subprocess.run([sys.executable, str(LINT), str(memory), "--days", days, *extra],
                           capture_output=True, text=True, encoding="utf-8")
     return done.returncode, done.stdout
+
+
+def install(root):
+    """Copy the hook and the lint to where `lapbar install --target <root>` puts them. Returns the hook."""
+    for source, folder in ((HOOK, "hooks"), (LINT, "scripts")):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, root / folder / source.name)
+    return root / "hooks" / HOOK.name
+
+
+def encoded(path):
+    """The folder name Claude Code uses for a project path."""
+    return "".join(c if c.isascii() and c.isalnum() else "-" for c in str(path))
 
 
 def flat(root):
@@ -437,25 +454,38 @@ class RouterHygieneCase(LintCase):
                 self.check(memory, 0, absent=["DUP-TAIL"])
 
 
-class HookCase(LintCase):
-    """The hook reads fixed paths under HOME, so the lint is copied into a temporary HOME."""
+class HookSetup(LintCase):
+    """The default install: hook and lint in ~/.claude of a temporary HOME."""
 
     def setUp(self):
         super().setUp()
         self.home = self.tmp / "home"
         self.project = self.tmp / "project"
         self.project.mkdir()
-        (self.home / ".claude/scripts").mkdir(parents=True)
-        shutil.copy(LINT, self.home / ".claude/scripts/memory-lint.py")
+        self.hook = install(self.home / ".claude")
 
-    def context(self, session, hook=HOOK):
-        env = {k: v for k, v in os.environ.items() if k != "MEMORY_LINT_SKIP_DIRS"}
-        payload = json.dumps({"cwd": str(self.project), "session_id": session})
-        done = subprocess.run([sys.executable, str(hook)], input=payload, capture_output=True, text=True,
-                              encoding="utf-8", env={**env, "HOME": str(self.home)})
+    def env(self, **more):
+        kept = {k: v for k, v in os.environ.items() if k != "MEMORY_LINT_SKIP_DIRS"}
+        return {**kept, "HOME": str(self.home), **more}
+
+    def context(self, session, hook=None, cwd=None, **env):
+        payload = json.dumps({"cwd": str(cwd or self.project), "session_id": session})
+        done = subprocess.run([sys.executable, str(hook or self.hook)], input=payload, capture_output=True, text=True,
+                              encoding="utf-8", env=self.env(**env))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout else ""
 
+    def broken_memory(self):
+        """A Global memory with one broken link, which the hook must report."""
+        memory = flat(self.home / ".claude")
+        write(memory / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+        return memory
+
+    def configure(self, **values):
+        write(self.home / ".claude/memory-lint.json", json.dumps(values))
+
+
+class HookCase(HookSetup):
     def test_listing_problems_reach_the_session_once(self):
         memory = typed_root_router(self.home / ".claude")
         self.assertEqual(self.context("s1"), "")
@@ -469,21 +499,11 @@ class HookCase(LintCase):
         self.assertIn("STRAY", self.context("s2"))
 
     def test_local_memory_and_size_line(self):
-        encoded = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(self.project))
-        local = self.home / ".claude/projects" / encoded / "memory"
+        local = self.home / ".claude/projects" / encoded(self.project) / "memory"
         write(local / "MEMORY.md", "# L\n" + "#" * 24_100 + "\n")
         self.assertIn("WARN over 24,000B", self.context("s1"))
         write(local / "MEMORY.md", "# L\n" + "#" * 22_100 + "\n")  # soft lines stay out of the session
         self.assertEqual(self.context("s1"), "")
-
-    def broken_memory(self):
-        """A Global memory with one broken link, which the hook must report."""
-        memory = flat(self.home / ".claude")
-        write(memory / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
-        return memory
-
-    def configure(self, **values):
-        write(self.home / ".claude/memory-lint.json", json.dumps(values))
 
     def test_allow_ip_may_be_one_string(self):
         self.broken_memory()
@@ -510,6 +530,29 @@ class HookCase(LintCase):
                 self.assertEqual(self.context(f"broken {text}"), f"memory-lint (SessionStart): [check failed] memory-lint.json: {reason}")
         (self.home / ".claude/memory-lint.json").unlink()  # no file = defaults
         self.assertIn("BROKEN gone.md", self.context("s1"))
+
+    def test_most_urgent_line_is_kept_when_the_notice_is_short(self):
+        memory = self.broken_memory()
+        note(memory, "feedback_a", body="pass" + "word=abc" + "123xyz\n")
+        self.configure(max_bytes=1)
+        lines = self.context("s1").splitlines()
+        self.assertTrue(lines[1].startswith("SECRET? "), lines)
+        self.assertEqual(lines[2:], ["(+1 more)"])
+
+    def test_odd_settings_never_end_the_hook_with_a_traceback(self):
+        self.broken_memory()
+        config = self.home / ".claude/memory-lint.json"
+        for i, text in enumerate(("5", "null", '"8.8.8.8"', '{"max_bytes": 1e999}', '{"allow_ip": {"a": 1}}', "[" * 100_000)):
+            with self.subTest(config=text[:30]):
+                write(config, text)
+                self.assertIn("[check failed]", self.context(f"config {i}"))
+        config.unlink()
+        config.mkdir()
+        self.assertIn("[check failed] memory-lint.json: cannot be read", self.context("folder"))
+        config.rmdir()
+        for i, entries in enumerate((",,,", "~", "\udcff,/\udcfe", "/x\n/y", "*[(", "x" * 5000, "/" + "y/" * 2000)):
+            with self.subTest(entries=entries[:20]):
+                self.assertIn("gone.md", self.context(f"env {i}", MEMORY_LINT_SKIP_DIRS=entries))
 
     def test_undecodable_level1_reaches_the_session(self):
         memory = self.broken_memory()
@@ -542,12 +585,11 @@ class HookCase(LintCase):
         self.broken_memory()
         source = HOOK.read_text(encoding="utf-8")
         self.assertEqual(source.count("TIMEOUT = 4 "), 1)
-        quick = self.tmp / "hook.py"
-        write(quick, source.replace("TIMEOUT = 4 ", "TIMEOUT = 1 "))
+        write(self.hook, source.replace("TIMEOUT = 4 ", "TIMEOUT = 1 "))
         # no flush: the hook runs the lint unbuffered, so these lines must not wait in a pipe buffer
         write(self.home / ".claude/scripts/memory-lint.py",
               "import time\nprint('  IP memory/a.md:3 198.x.x.x\\n  IP memory/b.m', end='')\ntime.sleep(30)\n")
-        lines = self.context("s1", quick).splitlines()
+        lines = self.context("s1").splitlines()
         self.assertIn("[check failed] timeout 1s", lines[0])
         self.assertEqual(lines[1:], ["IP memory/a.md:3 198.x.x.x"])  # the line cut in the middle is dropped
 
@@ -560,12 +602,11 @@ class HookCase(LintCase):
 
     def test_without_a_session_id_the_problem_is_told_every_time(self):
         self.broken_memory()
-        env = {**{k: v for k, v in os.environ.items() if k != "MEMORY_LINT_SKIP_DIRS"}, "HOME": str(self.home)}
         for payload in (json.dumps({"cwd": str(self.project)}), "not json"):
             for _ in range(2):
                 with self.subTest(payload=payload[:12]):
-                    done = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True,
-                                          encoding="utf-8", env=env, cwd=self.project)
+                    done = subprocess.run([sys.executable, str(self.hook)], input=payload, capture_output=True, text=True,
+                                          encoding="utf-8", env=self.env(), cwd=self.project)
                     self.assertIn("BROKEN gone.md", done.stdout)
 
     def test_missing_lint_is_a_failed_check_only_with_a_memory(self):
@@ -588,8 +629,8 @@ class HookCase(LintCase):
     def test_unexpected_error_is_a_failed_check_once(self):
         payload = json.dumps({"cwd": 5, "session_id": "s1"})
         flat(self.home / ".claude")
-        outs = [subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8",
-                               env={**os.environ, "HOME": str(self.home)}) for _ in range(2)]
+        outs = [subprocess.run([sys.executable, str(self.hook)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                               env=self.env()) for _ in range(2)]
         self.assertEqual([done.returncode for done in outs], [0, 0])
         self.assertIn("[check failed] AttributeError", outs[0].stdout)
         self.assertEqual(outs[1].stdout, "")
@@ -622,8 +663,7 @@ class HookCase(LintCase):
         self.assertEqual(kinds, ["SKIPPED", "STRAY", "STRAY", "STRAY", "STRAY", "(+2"])
 
     def test_secret_in_global_comes_before_stray_in_local(self):
-        encoded = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(self.project))
-        local = self.home / ".claude/projects" / encoded / "memory"
+        local = self.home / ".claude/projects" / encoded(self.project) / "memory"
         write(local / "MEMORY.md", "# L\n")
         for i in range(1, 7):
             note(local, f"feedback_{i}")
@@ -641,6 +681,181 @@ class HookCase(LintCase):
         chapter(memory, "router/extra", "\n")
         kinds = [line.split()[0] for line in self.context("s1").splitlines()[1:]]
         self.assertEqual(kinds, ["ROUTER-UNLISTED", "UNLISTED", "STRAY"])
+
+
+class TargetInstallCase(HookSetup):
+    """`lapbar install --target <folder>`: script, config and state belong to the folder the hook sits in."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.home / ".claude")
+        self.target = self.tmp / "my target"
+        self.hook = install(self.target)
+
+    def test_problem_in_the_target_memory_is_reported(self):
+        write(flat(self.target) / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+        text = self.context("s1")
+        self.assertIn("1 issue(s)", text)
+        self.assertIn("BROKEN gone.md", text)
+        self.assertEqual(self.context("s1"), "")
+        self.assertTrue((self.target / "logs/memory-lint-hook.state").is_file())
+        self.assertFalse((self.home / ".claude").exists())
+
+    def test_local_memory_of_the_target_is_checked(self):
+        write(self.target / "projects" / encoded(self.project) / "memory/MEMORY.md", "# L\n- [n](gone.md)\n")
+        self.assertIn("BROKEN gone.md", self.context("s1"))
+
+    def test_memory_in_the_user_home_is_checked_too(self):
+        write(flat(self.target) / "MEMORY.md", LEVEL1 + "- [n](gone_target.md)\n")
+        write(flat(self.home / ".claude") / "MEMORY.md", LEVEL1 + "- [n](gone_home.md)\n")
+        write(self.home / ".claude/projects" / encoded(self.project) / "memory/MEMORY.md", "# L\n- [n](gone_local.md)\n")
+        text = self.context("s1")
+        for part in ("3 issue(s)", "gone_target.md", "gone_home.md", "gone_local.md"):
+            self.assertIn(part, text)
+
+    def test_config_of_the_target_is_used(self):
+        note(flat(self.target), "feedback_a", body=f"The host is {DOC_IP} today\n")
+        write(self.home / ".claude/memory-lint.json", json.dumps({"allow_ip": [DOC_IP]}))
+        self.assertIn("1 issue(s)", self.context("s1"))
+        write(self.target / "memory-lint.json", json.dumps({"allow_ip": [DOC_IP]}))
+        self.assertEqual(self.context("s2"), "")
+
+    def test_missing_lint_names_its_real_place(self):
+        flat(self.target)
+        (self.target / "scripts/memory-lint.py").unlink()
+        self.assertIn(f"[check failed] {shlex.quote(str(self.target / 'scripts/memory-lint.py'))} is missing", self.context("s1"))
+
+    def test_one_folder_reached_by_two_names_is_checked_once(self):
+        install(self.home / ".claude")
+        write(flat(self.home / ".claude") / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.home / ".claude", target_is_directory=True)
+        self.assertIn("1 issue(s)", self.context("s1", alias / "hooks" / HOOK.name))
+
+    def test_one_folder_reached_by_another_letter_case_is_checked_once(self):
+        install(self.home / ".claude")
+        write(flat(self.home / ".claude") / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+        other_case = self.home / ".Claude/hooks" / HOOK.name
+        if not other_case.exists():
+            self.skipTest("the disk tells upper and lower case apart")
+        self.assertIn("1 issue(s)", self.context("s1", other_case))
+
+    def test_symlinked_hook_belongs_to_the_folder_of_the_link(self):
+        elsewhere = install(self.tmp / "checkout")
+        self.hook.unlink()
+        self.hook.symlink_to(elsewhere)
+        write(flat(self.target) / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+        self.assertIn("BROKEN gone.md", self.context("s1"))
+        self.assertFalse((self.tmp / "checkout/logs").exists())
+
+
+class SameResultByHandCase(HookSetup):
+    """The command in the notice, run as printed, finds what the hook found."""
+
+    def by_hand(self, notice):
+        command = shlex.split(notice.splitlines()[0].split("Full report = ")[1])
+        self.assertEqual(command[0], "python3")
+        argv = [str(self.home) + part[1:] if part.startswith("~/") else part for part in command[1:]]
+        return self.run_script(*argv)
+
+    def run_script(self, *argv):
+        return subprocess.run([sys.executable, *argv], capture_output=True, text=True, encoding="utf-8", env=self.env())
+
+    def test_printed_command_gives_the_same_problems(self):
+        configs = (None, {}, {"allow_ip": [DOC_IP]}, {"allow_ip": DNS_IP}, {"allow_ip": []})
+        for i, root in enumerate((self.home / ".claude", self.tmp / "my target")):
+            hook = install(root)
+            memory = flat(root)
+            write(memory / "MEMORY.md", LEVEL1 + "- [n](gone.md)\n")
+            note(memory, "feedback_a", body=f"{DOC_IP} today\n{DNS_IP} today\n8.8.8.8 today\n")
+            for config in configs:
+                with self.subTest(root=root.name, config=config):
+                    if config is not None:
+                        write(root / "memory-lint.json", json.dumps(config))
+                    notice = self.context(f"{i} {config}", hook)
+                    done = self.by_hand(notice)
+                    count = re.search(r"(\d+) issue\(s\)", notice).group(1)
+                    self.assertIn(f"=== result: {count} issue(s)", done.stdout)
+                    for line in [text for text in notice.splitlines()[1:] if not text.startswith("(+")]:
+                        self.assertIn(f"  {line}\n", done.stdout)
+
+    def test_default_allow_list_is_the_same(self):
+        note(flat(self.home / ".claude"), "feedback_a", body=f"{DNS_IP} today\n8.8.8.8 today\n")
+        self.assertEqual(self.context("s1"), "")
+        done = self.run_script(str(self.home / ".claude/scripts/memory-lint.py"), str(self.home / ".claude/memory"))
+        self.assertIn("=== result: links, IP, secrets: 0 ===", done.stdout)
+
+    def test_allow_ip_option_wins_over_the_config(self):
+        memory = flat(self.home / ".claude")
+        note(memory, "feedback_a", body=f"{DOC_IP} today\n")
+        self.configure(allow_ip=[DOC_IP])
+        lint = str(self.home / ".claude/scripts/memory-lint.py")
+        self.assertEqual(self.run_script(lint, str(memory)).returncode, 0)
+        self.assertEqual(self.run_script(lint, str(memory), "--allow-ip", "8.8.8.8").returncode, 1)
+        write(self.home / ".claude/memory-lint.json", "{")  # not read at all when the option is given
+        self.assertEqual(self.run_script(lint, str(memory), "--allow-ip", DOC_IP).returncode, 0)
+
+    def test_broken_config_fails_by_hand_for_the_same_reason(self):
+        memory = self.broken_memory()
+        for text, reason in (("[]", "must be an object"), ("{", "is not valid JSON"), ('{"allow_ip": 5}', "allow_ip must be a string or a list of strings")):
+            with self.subTest(config=text):
+                write(self.home / ".claude/memory-lint.json", text)
+                self.assertIn(f"[check failed] memory-lint.json: {reason}", self.context(text))
+                done = self.run_script(str(self.home / ".claude/scripts/memory-lint.py"), str(memory))
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn(f"memory-lint.json: {reason}", done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+
+
+class SkipDirsCase(HookSetup):
+    """MEMORY_LINT_SKIP_DIRS: whole path components, never a piece of a name."""
+
+    def is_skipped(self, entries, cwd):
+        """True when the broken link in the Local memory of cwd stays unreported. The folder of cwd itself need not exist."""
+        write(self.home / ".claude/projects" / encoded(cwd) / "memory/MEMORY.md", "# L\n- [n](gone.md)\n")
+        return "BROKEN gone.md" not in self.context(f"{entries} {cwd}", cwd=cwd, MEMORY_LINT_SKIP_DIRS=entries)
+
+    def check_all(self, cases, expected):
+        for entries, cwd in cases:
+            with self.subTest(entries=entries, cwd=str(cwd)):
+                self.assertEqual(self.is_skipped(entries, cwd), expected)
+
+    def test_a_piece_of_a_name_does_not_match(self):
+        self.check_all((("/tmp", "/data/alice/tmp_repo"), ("/tmp", "/data/alice/x/tmp/y"), ("/x/repo", "/x/repo-2"),
+                        (".keep-out", "/w/.keep-out-2/p"), ("/.keep-out", "/w/.keep-out-2/p"),
+                        ("work/notes", "/w/homework/notes/p")), False)
+
+    def test_folder_and_everything_below_it_match(self):
+        self.check_all((("/x/repo", "/x/repo"), ("/x/repo/", "/x/repo/sub"), ("~/scratch", self.home / "scratch/p"),
+                        ("/other, /path", "/path/p"), ("/tmp", "/tmp/p"), ("/tmp", os.path.realpath("/tmp") + "/p")), True)
+        self.check_all((("/x/repo", "/x"), ("~/scratch", self.home / "scratch-2")), False)
+
+    def test_folder_name_matches_anywhere(self):
+        self.check_all(((".keep-out", "/w/.keep-out/p"), ("node_modules", "/w/a/node_modules"), ("work/notes", "/w/work/notes/p")), True)
+
+    def test_old_fragment_with_a_leading_slash_still_matches_anywhere(self):
+        # "/name" was matched as text, so it meant "a folder of that name, wherever it is"
+        self.check_all((("/.keep-out", "/w/.keep-out/p"), ("/.keep-out/", "/w/.keep-out"),
+                        ("/w2/.keep-out", "/data/w2/.keep-out/p")), True)
+
+    def test_symlink_matches_by_either_name(self):
+        real = self.tmp / "real/kept"
+        real.mkdir(parents=True)
+        (self.tmp / "link").symlink_to(self.tmp / "real", target_is_directory=True)
+        self.check_all(((str(self.tmp / "link"), real), (str(self.tmp / "real"), self.tmp / "link/kept"), ("link", self.tmp / "link/kept")), True)
+
+    def test_link_under_a_skipped_folder_is_skipped_wherever_it_points(self):
+        kept, elsewhere = self.tmp / "kept", self.tmp / "elsewhere/p"
+        for folder in (kept, elsewhere):
+            folder.mkdir(parents=True)
+        (kept / "link").symlink_to(elsewhere, target_is_directory=True)
+        (self.tmp / "alias").symlink_to(kept, target_is_directory=True)
+        self.check_all(((str(kept), kept / "link"), (str(kept), kept / "link/sub"), (str(self.tmp / "alias"), self.tmp / "alias/link"),
+                        (str(self.tmp / "alias"), kept), (str(kept), self.tmp / "alias")), True)
+        self.check_all(((str(kept), elsewhere), (str(kept / "link"), kept)), False)
+
+    def test_empty_and_odd_entries_are_ignored(self):
+        self.check_all((("", "/x/repo"), (" , ,", "/x/repo"), (".", "/x/repo"), ("~nobody-here/x", "/x/repo"), ("\udcff\udcfe", "/x/repo")), False)
 
 
 if __name__ == "__main__":

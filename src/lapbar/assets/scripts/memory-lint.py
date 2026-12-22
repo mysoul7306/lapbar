@@ -3,7 +3,9 @@
 Usage: python3 ~/.claude/scripts/memory-lint.py <memory dir>... [--days N] [--allow-ip 8.8.8.8] [--archive]
   --style       print style counts (em/en dash etc.) (off by default)
   --days N      style and frontmatter checks cover only files modified in the last N days (default 2). Links, IPs, secrets are always checked in full
-  --allow-ip P  public IPs or CIDRs to allow (comma separated, e.g. public service VIPs)
+  --allow-ip P  public IPs or CIDRs to allow (comma separated, e.g. public service VIPs). Without it: allow_ip of memory-lint.json in the install folder
+                (the parent of scripts/, ~/.claude by default - the file the SessionStart hook reads), and 8.8.8.8,8.8.4.4 when that is not set.
+                A memory-lint.json that cannot be used ends the run with exit code 2 and the reason. The option wins, the file is not read then
   --archive     also scan archive/ for IPs and secrets (default is live files only)
 Output hides values (first IP octet, secret length only) and prints file:line only.
 
@@ -32,21 +34,53 @@ Marks read inside memory files (each has a Korean and an English form):
   neighbor section = a router heading that starts with "## Neighbor chapter lessons" (or its Korean form) - names of lessons whose main line lives in another chapter"""
 import argparse
 import ipaddress
+import json
 import os
 import re
 import sys
 import time
 import unicodedata
 
+CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'memory-lint.json')  # shared with memory-lint-hook.py
+DEFAULT_ALLOW_IP = '8.8.8.8,8.8.4.4'
+
+
+def config_allow_ip():
+    """allow_ip of the config file as a comma list, or the default. ValueError with the reason when it cannot be used.
+    The hook checks the file by the same rules (settings() in memory-lint-hook.py)."""
+    try:
+        with open(CONFIG, encoding='utf-8') as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        return DEFAULT_ALLOW_IP
+    except OSError:
+        raise ValueError('cannot be read') from None
+    except (ValueError, RecursionError):
+        raise ValueError('is not valid JSON') from None
+    if not isinstance(config, dict):
+        raise ValueError('must be an object')
+    if 'allow_ip' not in config:
+        return DEFAULT_ALLOW_IP
+    ips = [config['allow_ip']] if isinstance(config['allow_ip'], str) else config['allow_ip']
+    if not isinstance(ips, list) or not all(isinstance(p, str) for p in ips):
+        raise ValueError('allow_ip must be a string or a list of strings')
+    return ','.join(ips)
+
+
 ap = argparse.ArgumentParser()
 ap.add_argument('dirs', nargs='+')
 ap.add_argument('--days', type=int, default=2)
-ap.add_argument('--allow-ip', default='8.8.8.8,8.8.4.4', help='exact IPs or CIDRs (comma separated). Prefix exemptions are not accepted')
+ap.add_argument('--allow-ip', help='exact IPs or CIDRs (comma separated). Prefix exemptions are not accepted. Default: allow_ip of memory-lint.json, else ' + DEFAULT_ALLOW_IP)
 ap.add_argument('--archive', action='store_true')
 ap.add_argument('--style', action='store_true', help='also print em/en dash, middle dot, and corner bracket counts (off by default because old files are exempt)')
 ap.add_argument('--desc-dates', action='store_true', help='DESC-STALE when the latest date in description is older than the latest date in the body (warning only)')
 a = ap.parse_args()
-allow = [ipaddress.ip_network(p.strip(), strict=False) for p in a.allow_ip.split(',') if p.strip()]
+try:
+    allow_ip = config_allow_ip() if a.allow_ip is None else a.allow_ip
+except ValueError as e:
+    print(f'memory-lint: [check failed] {CONFIG}: {e}', file=sys.stderr)
+    sys.exit(2)
+allow = [ipaddress.ip_network(p.strip(), strict=False) for p in allow_ip.split(',') if p.strip()]
 
 
 def allowed(ip):

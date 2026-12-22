@@ -23,8 +23,10 @@ CACHE_WRITE_1H_KEY = "cache_creation_1h_input_tokens"
 TOKENS_PER_UNIT = 1_000_000
 PACKAGED_SOURCE = "builtin"
 
-_DATE_SUFFIX = re.compile(r"-\d{8}$")
 _BRACKET_SUFFIX = re.compile(r"\[[^\]]*\]$")
+_PLATFORM_PREFIX = re.compile(r"^(?:[a-z-]+\.)?anthropic\.")  # anthropic., us.anthropic., us-gov.anthropic.
+_REVISION_SUFFIX = re.compile(r"-v\d+(?::\d+)?$")  # -v1, -v1:0
+_DATE_SUFFIX = re.compile(r"[-@]\d{8}$")
 _MODEL_ID = re.compile(r"^claude-([a-z]+)((?:-\d+)*)$")
 _BARE_ALIAS = re.compile(r"^claude-([a-z]+)$")
 
@@ -46,8 +48,16 @@ class PriceTable:
 
 
 def normalize_model_id(raw: str) -> str:
-    """Lower-case, drop bracket suffixes like [1m] and date suffixes, ensure the claude- prefix."""
-    name = _BRACKET_SUFFIX.sub("", raw.strip().lower())
+    """Lower-case, reduce the ids of other platforms (`us.anthropic.claude-x-20260101-v1:0`,
+    `claude-x@20260101`) and suffixes like [1m] to the plain id, ensure the claude- prefix.
+
+    A `-v1:0` tail is a platform's revision only behind a platform prefix; elsewhere `-v3` is
+    part of the model's name. Price-file keys go through this too: two keys that reduce to one
+    id keep the last value."""
+    full = _BRACKET_SUFFIX.sub("", raw.strip().lower())
+    name = _PLATFORM_PREFIX.sub("", full)
+    if name != full:
+        name = _REVISION_SUFFIX.sub("", name)
     name = _DATE_SUFFIX.sub("", name)
     return name if name.startswith("claude-") else f"claude-{name}"
 

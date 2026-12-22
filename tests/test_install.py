@@ -8,7 +8,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from install_fixtures import FAKE_FILES, list_files, make_assets, rendered
+try:
+    from tests.install_fixtures import FAKE_FILES, list_files, make_assets, rendered
+except ImportError:  # tests/ itself is on sys.path (`unittest discover -s tests`)
+    from install_fixtures import FAKE_FILES, list_files, make_assets, rendered
 
 from lapbar import assets as asset_mod
 from lapbar import install as inst
