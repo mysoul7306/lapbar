@@ -59,14 +59,14 @@ The most expensive thing in Claude Code is the head model doing the legwork. Sub
 - **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master / dev, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human. Other integration branches are added by env.
 - **memory hygiene** - `memory-lint-hook.py` checks the memory directory at session start for broken links, public IPs, secrets, router size, and files that are misplaced or that no index points to.
 
-The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (config injection, words that only exist at run time, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 565, model 149). The model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0), and an AST-parser rewrite is the next milestone. The two guards are described in full in the folded sections below.
+The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (config injection, words that only exist at run time, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 569, model 149). The model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0), and an AST-parser rewrite is the next milestone. The two guards are described in full in the folded sections below.
 
 ## What gets installed
 
 | Kind | File | What it does |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | forces model and effort literals, denies effort `low`, the top tier needs a tag. `--self-test` 149 cases |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 565 cases |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 569 cases |
 | hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory (links, index listing, public IPs, secrets, size) and notifies only on problems, most urgent first, once per session. Knows the flat layout and type folders (`feedback/`, `reference/`, an optional `router/`). A check that could not run is reported as `[check failed]`, entries it could not read as `SKIPPED` |
 | hook | `hooks/git-readonly-guard.py` (agent-scoped PreToolUse: Bash, not wired into `settings.json`) | allowlist for read-only git inside the `scout-git` agent: pipes, redirects, write subcommands and unknown options are denied, `--no-ext-diff` is forced. `--self-test` 76 cases |
 | rule | `rules/zsh-pitfalls.md` | silent-failure traps in the Bash tool's zsh (incident-based) |
@@ -194,7 +194,7 @@ The guard reads a command the way a shell does. Comments, redirects (`git push o
 
 ### Checking it
 
-`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 565 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 569 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
 
 </details>
 

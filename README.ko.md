@@ -59,14 +59,14 @@ Claude Code 에서 가장 비싼 건 **머리 모델이 손발 일까지 하는 
 - **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master / dev 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이. 다른 통합 브랜치는 env 로 더한다.
 - **메모리 위생** - `memory-lint-hook.py` 가 세션 시작 때 메모리 디렉토리의 깨진 링크, 공인 IP, 비밀값, 라우터 크기, 제자리에 없는 파일과 색인에 안 걸린 파일을 점검한다.
 
-model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (설정 주입, 실행할 때에야 정해지는 낱말, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 565, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 두 가드의 자세한 설명은 아래 접힌 절에 있다.
+model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (설정 주입, 실행할 때에야 정해지는 낱말, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 569, model 149), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`, 이 판에서 20,000 스크립트 중 우회 0, 0.2.0 은 60,000) 으로 점검한다. AST 파서 전환은 다음 판 과제. 두 가드의 자세한 설명은 아래 접힌 절에 있다.
 
 ## 설치 뒤 생기는 것
 
 | 종류 | 파일 | 하는 일 |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | model, effort 리터럴 강제, effort `low` 거부, 상위 티어는 표지 필요. `--self-test` 149 케이스 |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny, fail-closed. `--self-test` 565 케이스 |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny, fail-closed. `--self-test` 569 케이스 |
 | hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. |
 | hook | `hooks/git-readonly-guard.py` (에이전트 전용 PreToolUse: Bash, `settings.json` 에는 안 들어감) | `scout-git` 에이전트 안에서 읽기 전용 git 만 통과시키는 allowlist: 파이프, 리다이렉트, 쓰기 서브커맨드, 모르는 옵션은 deny, `--no-ext-diff` 강제. `--self-test` 76 케이스 |
 | rule | `rules/zsh-pitfalls.md` | Bash 툴의 zsh 에서 조용히 어긋나는 함정 모음 (실사고 기반) |
@@ -194,7 +194,7 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 ### 점검
 
-`python3 ~/.claude/hooks/git-push-guard.py --self-test` 가 임시 저장소에서 회귀 케이스 565개를 돌린다. `lapbar doctor` 는 그 self-test 와 프로브 4개 (보호 브랜치 push, feature push, `dev` 로의 push, 이름에 `dev` 가 든 feature 브랜치) 를 돈다.
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` 가 임시 저장소에서 회귀 케이스 569개를 돌린다. `lapbar doctor` 는 그 self-test 와 프로브 4개 (보호 브랜치 push, feature push, `dev` 로의 push, 이름에 `dev` 가 든 feature 브랜치) 를 돈다.
 
 </details>
 
