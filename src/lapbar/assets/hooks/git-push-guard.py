@@ -86,7 +86,7 @@ FILE_DESCRIPTOR = re.compile(r"\d+|\{\w+\}")
 BRACE_EXPANSION = re.compile(r"\{.*(?:,|\.\.).*\}")
 LINE_END = re.compile(r"(?<!\\)\n|\Z")
 LOOSE_PUSH = re.compile(r"(?<![\w.-])git\b(?:\s+(?:[-$`{]|\d*[<>]|&>)\S*(?:\s+\S+)*?)?\s+push(?![\w./-])")   # a net for a line that cannot be trusted: git, an option, an expansion or a redirect, anything, push
-ANSI_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.DOTALL)
+ANSI_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
 ANSI_NAMED = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}
 CLOBBER = ">!"   # `>! x` redirects to x in zsh, but in bash it writes a file named ! and x stays an argument - ambiguous, so deny
 # The only substitutions that are understood, as a whole refspec: they name the current branch.
@@ -216,12 +216,12 @@ class Reader:
     def read(self, where="", closer=""):
         """Reads to the end (one_line: of this line), or to the `)` closing this nesting. ValueError when a quote or parenthesis stays open."""
         words, heredocs, redirect, depth, cases, word_end = [], [], "", 0, 0, -1
-        open_at = self.pos if closer else -1
+        tests = 0
         while True:
             self.pos = BLANKS.match(self.text, self.pos).end()
             ch = self.text[self.pos:self.pos + 1]
             operator = REDIRECT.match(self.text, self.pos)
-            if ch == "#" and self.pos != open_at:   # not right after `(`: there a shell may not read a comment (`[[ x =~ (#[0-9]+) ]]`, a zsh glob flag), so it is read as a word
+            if ch == "#" and not tests and (self.pos == 0 or self.text[self.pos - 1] in " \t\r\n"):   # only after a blank and outside [[ ]]: glued to a symbol a shell may read a pattern (`(^|#)`, zsh `(a)#b`), so it is read as a word
                 self._skip_comment()
             elif operator:
                 if word_end == self.pos and FILE_DESCRIPTOR.fullmatch(words[-1].source):
@@ -234,7 +234,6 @@ class Reader:
                         raise ValueError("open parenthesis")
                     return
                 words, redirect, self.pos = [], "", self.pos + 1
-                open_at = self.pos if ch == "(" else -1
                 if ch == ")" and closer and not depth and not cases:   # inside a case, `)` ends a pattern
                     return
                 depth = max(0, depth + (ch == "(") - (ch == ")"))
@@ -252,6 +251,8 @@ class Reader:
                         self.commands.append((where, tuple(words)))
                     if all(before.source in BEFORE_A_COMMAND for before in words) or words[-1].source == "in":
                         cases = max(0, cases + (word.source == "case") - (word.source == "esac"))
+                        tests += word.source == "[["
+                    tests = 0 if word.source == "]]" else tests
                     words.append(word)
                     word_end = self.pos
                 redirect = ""
@@ -295,7 +296,8 @@ class Reader:
             elif ch == "(" and self.pos > start:
                 piece = self._nested("=(")
             elif ch in "$`":
-                hidden = not self.text.startswith("$'", self.pos)   # $'...' is a fixed text
+                fixed = ANSI_QUOTED.match(self.text, self.pos)   # $'...' with no escape in it is a fixed text; with one it counts as an expansion
+                hidden = not (fixed and "\\" not in fixed.group(1))
                 piece = self._expansion()
             elif ch in "'\"\\":
                 piece, hidden = self._quoted(ch)
@@ -397,7 +399,7 @@ class Reading(typing.NamedTuple):
     unread: list        # lines that show a push which did not come out as a command
 
 
-def _ansi(text):
+def _ansi(text, cut=True):
     """What $'...' stands for: the shell turns its escapes into characters before anything runs."""
     def one(match):
         escape = match.group(1)
@@ -405,8 +407,11 @@ def _ansi(text):
             return chr(int(escape[1:], 16))
         if escape[0] in "01234567":
             return chr(int(escape, 8) & 0xFF)
+        if escape[0] == "c" and len(escape) > 1 and ord(escape[1]) < 128:
+            return chr(ord(escape[1].upper()) ^ 0x40)
         return ANSI_NAMED.get(escape, escape)
-    return ANSI_ESCAPE.sub(one, text)
+    value = ANSI_ESCAPE.sub(one, text)
+    return value.split("\0")[0] if cut else value   # a shell ends the value at a NUL
 
 
 def read_script(text, in_heredoc=False, live_comments=False, depth=0):
@@ -466,7 +471,7 @@ def _probe(text):
     and $'...' escapes resolved at every level of wrapping (the levels follow each other in the result)."""
     levels = [text]
     while "$'" in levels[-1] and len(levels) <= MAX_QUOTING_DEPTH + 1:
-        levels.append(_ansi(levels[-1]))
+        levels.append(_ansi(levels[-1], cut=False).replace("\0", " "))
     return re.sub(r"\$\{?IFS\}?|[{},]", " ", _unquoted(re.sub(r"\$(?=['\"])", "", "\n".join(levels))))
 
 
@@ -580,7 +585,7 @@ def _holds_push(text, depth=0):
         return False
     if RAW_PUSH.search(plain) or depth >= MAX_QUOTING_DEPTH:
         return True
-    reading = read_script(text)
+    reading = read_script(text, in_heredoc=True)   # the outer shell has already replaced a `$x`, also inside this text's single quotes
     if reading.unread:
         return True
     for _, words in reading.commands:
@@ -607,15 +612,15 @@ def _script_reason(text, cwd, depth):
     """A deny reason for a text read as a script of its own, each push in it judged by where it goes, or None."""
     if depth >= MAX_QUOTING_DEPTH:
         return _hidden_reason(text)
-    reading = read_script(text)
+    reading = read_script(text, in_heredoc=True)
     for where, words in reading.commands:
-        reason = _command_reason(where, words, cwd, depth + 1)
+        reason = _command_reason(where, words, cwd, depth + 1, resolve=False)   # a quoted script may run somewhere else: the branch here says nothing
         if reason:
             return reason
     return _hidden_reason(reading.unread[0]) if reading.unread else None
 
 
-def _command_reason(where, words, cwd, depth=0):
+def _command_reason(where, words, cwd, depth=0, resolve=True):
     """A deny reason for one simple command, or None. `where` is what Reader found around it."""
     texts = [word.text for word in words]
     for idx, text in enumerate(texts):
@@ -634,7 +639,7 @@ def _command_reason(where, words, cwd, depth=0):
         elif where == "=(" or (where == "$(" and not all(t in BEFORE_A_COMMAND or ASSIGNMENT.fullmatch(t) for t in texts[:idx])):
             reason = _hidden_reason(" ".join(texts))   # `$(echo git push) origin develop`: the words are data and run somewhere else
         else:
-            reason = judge_push(push, cwd, " ".join(word.source for word in words))
+            reason = judge_push(push, cwd, " ".join(word.source for word in words), resolve)
         if reason:
             return reason
     head = next((t for t in texts if t not in BEFORE_A_COMMAND and not ASSIGNMENT.fullmatch(t)), "")
@@ -697,7 +702,7 @@ def _git_alias(repo_dir, name):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def judge_push(push, cwd, segment):
+def judge_push(push, cwd, segment, resolve=True):
     problem = env_problem()
     if problem:
         return problem
@@ -717,6 +722,8 @@ def judge_push(push, cwd, segment):
     named = [CURRENT if spec == CURRENT else dst_of(spec) for spec in refspecs]
     need_resolve = no_refspec or None in named
     targets.update(name for name in named if name not in (None, CURRENT))
+    if (need_resolve or CURRENT in named) and not resolve:
+        return _hidden_reason(segment)
     if (need_resolve or CURRENT in named) and push["override"]:
         return ("Blocked: a config override (-c push.*/remote.*/branch.*, --git-dir) with a push that has no refspec "
                 "cannot be judged for its target: `%s`." % segment[:120])
@@ -948,14 +955,15 @@ def _reader_cases(case, on_develop, on_feature):
     # a quoted text and a heredoc body are read whole: a quote that opens on one line still holds on the next
     for command in ("sh -c 'echo \"\n#\"; git -c \"a=b c\" push'", "bash <<EOF\nbash -c \"echo '\n#'; git push ;\"\nEOF", "eval 'git -c \"x=a\nb\" push'",
                     "sh -c $'true\\ngit push'", "bash <<'EOF'\necho \"a\n# b\"; git push\nEOF", "echo `bash <<EOF\ngit push\nEOF\n`"):
+        local = command.startswith(("bash <<'EOF'", "echo `"))   # a heredoc body is judged by the branch of this folder, a quoted text has to name where its push goes
         case("on develop: %r → deny" % command, command, on_develop, True)
-        case("on feat/x: %r → pass" % command, command, on_feature, False)
+        case("on feat/x: %r → %s" % (command, "pass" if local else "deny"), command, on_feature, not local)
     for command in ("bash <<'EOF'\nsh -c 'echo \"\n#\"; git push'\necho don't\nEOF", "bash <<'EOF'\nit's\n#\"; git -c \"a=b c\" push\nEOF"):
         case("on feat/x: %r → deny" % command, command, on_feature, True, "inside quotes")
     for command in ("git commit -F - <<'EOF'\nit's fine: git options and a push are described\nEOF", "bash <<'EOF'\n# git push origin develop\necho done\nEOF",
                     "git status # git push origin develop", 'git commit -m "docs: use git\npush later"'):
         case("on develop: %r → pass" % command, command, on_develop, False)
-    for command in ('bash -c "git push origin feat/x\ntrue"', 'bash -c "true\ngit push"', "ssh host 'cd repo\ngit push origin feat/x'"):
+    for command in ('bash -c "git push origin feat/x\ntrue"', "ssh host 'cd repo\ngit push origin feat/x'"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     for command in ('bash -c "git push\ntrue"', 'bash -c "true\ngit --attr-source HEAD push"', "git --attr-source HEAD push"):
         case("on develop: %r → deny" % command, command, on_develop, True)
@@ -967,13 +975,16 @@ def _reader_cases(case, on_develop, on_feature):
                     "eval git push origin develop", "git${IFS}push${IFS}origin${IFS}develop", "$'\\x67it' push origin develop", 'bash -c "git $\'pu\\x73h\' origin develop"',
                     "git push origin $'develop'", "=git push origin develop", "git push >&| log origin develop", "GIT_DIR=/tmp/x git status", "GIT_EDITOR=true git push origin feat/x",
                     "git --attr-source HEAD push origin develop", "git subtree push --prefix=dist origin main", "git subtree -P dist push origin main", shifts,
-                    "(( x = 1 << 2 ))\ngit push origin develop", "cat <<EOF\n# `git push origin develop && true\necho \"open`\nEOF", "cat <<'EOF'\nit's\ngit -c a=b $'pu\\x73h' origin \"develop\nEOF",
+                    "(( x = 1 << 2 ))\ngit push origin develop", 'bash -c "true\ngit push"', "ssh host git push", "eval git push", 'bash -c "git push origin \'$B\'\ntrue"',
+                    "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
+                    "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ (a| #) ]] && git push origin develop", "ls (a)#b && git push origin develop",
+                    "cat <<EOF\n# `git push origin develop && true\necho \"open`\nEOF", "cat <<'EOF'\nit's\ngit -c a=b $'pu\\x73h' origin \"develop\nEOF",
                     "bash <<'EOF'\nbash <<X\ngit -c \"x=a\nb\" push origin develop\nX\necho don't\nEOF",
                     "sh -c $'true\\nif true; then $\\'\\\\x67it\\' push origin develop\\nfi'", "bash -c 'git -c \"a=b c\" {push,origin,develop}'"):
         case("on feat/x: %r → deny" % command[:70], command, on_feature, True)
     for command in ("cat <<'EOF'\n# $(git push origin develop)\nEOF", "GIT_EDITOR=true git rebase --continue", "GIT_PAGER=cat git log", "git --no-pager stash push -m wip",
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
-                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $((1 << 2))\ngit push origin feat/x"):
+                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
     case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
