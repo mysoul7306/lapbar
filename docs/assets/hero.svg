@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="556" viewBox="0 0 880 556" role="img" aria-labelledby="t d">
+  <title id="t">What the lapbar hooks answer</title>
+  <desc id="d">An Agent call that names no model is denied by subagent-model-guard and allowed once model and effort are written out. git push origin main is denied by git-push-guard, a push of a feature branch is allowed. lapbar report shows the author's ten days: actual 3,100.75 dollars, 4,299.48 at the head model's rate, saved 1,198.73.</desc>
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13.5px; }
+    .c { fill: #8B949E; }
+    .w { fill: #E6EDF3; }
+    .m { fill: #9DA7B3; }
+    .no { fill: #FF7B72; font-weight: 700; }
+    .ok { fill: #3FB950; font-weight: 700; }
+    .b { fill: #58A6FF; }
+    .y { fill: #E3B341; font-weight: 700; }
+    .title { fill: #8B949E; font-size: 12.5px; }
+  </style>
+  <rect x="1" y="1" width="878" height="554" rx="12" fill="#0D1117" stroke="#30363D" stroke-width="2"/>
+  <path d="M1 13 A12 12 0 0 1 13 1 L867 1 A12 12 0 0 1 879 13 L879 38 L1 38 Z" fill="#161B22"/>
+  <path d="M1 38 L879 38" stroke="#30363D" stroke-width="1"/>
+  <circle cx="24" cy="20" r="6" fill="#FF5F57"/>
+  <circle cx="44" cy="20" r="6" fill="#FEBC2E"/>
+  <circle cx="64" cy="20" r="6" fill="#28C840"/>
+  <text x="440" y="24" text-anchor="middle" class="title">Claude Code, with lapbar installed</text>
+
+  <text x="28" y="70" class="c"># a subagent call that names no model would inherit the head model</text>
+  <text x="28" y="92" class="w"><tspan class="b">Agent</tspan>(description: "scan files", prompt: "list the test files")</text>
+  <text x="28" y="114" class="no">denied</text>
+  <text x="92" y="114" class="m">subagent-model-guard</text>
+  <text x="46" y="136" class="m">Agent call has no model. The parent model would be inherited as is;</text>
+  <text x="46" y="158" class="m">call again with model set. ...</text>
+
+  <text x="28" y="194" class="w"><tspan class="b">Agent</tspan>(description: "scan files", ..., model: "sonnet", effort: "medium")</text>
+  <text x="28" y="216" class="ok">allowed</text>
+
+  <text x="28" y="258" class="c"># merges by the AI, pushes of a protected branch by a human</text>
+  <text x="28" y="280" class="w"><tspan class="b">$</tspan> git push origin main</text>
+  <text x="28" y="302" class="no">denied</text>
+  <text x="92" y="302" class="m">git-push-guard</text>
+  <text x="46" y="324" class="m">Blocked: `git push origin main` pushes to main. Pushing a protected branch</text>
+  <text x="46" y="346" class="m">(develop, main, master, dev) is the owner's job ...</text>
+
+  <text x="28" y="382" class="w"><tspan class="b">$</tspan> git push origin feat/report-json</text>
+  <text x="28" y="404" class="ok">allowed</text>
+
+  <text x="28" y="446" class="c"># what the split was worth: the author's ten days, at list price</text>
+  <text x="28" y="468" class="w"><tspan class="b">$</tspan> lapbar report --since 2026-10-13 --until 2026-10-22</text>
+  <text x="46" y="490" class="m">actual</text>
+  <text x="190" y="490" class="m">$3,100.75</text>
+  <text x="46" y="512" class="m">if_all_head</text>
+  <text x="190" y="512" class="m">$4,299.48</text>
+  <text x="46" y="534" class="m">saved</text>
+  <text x="190" y="534" class="y">$1,198.73</text>
+  <text x="282" y="534" class="m">(27.9% of if_all_head, 38.7% of actual)</text>
+</svg>

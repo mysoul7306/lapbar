@@ -1,16 +1,37 @@
 <div align="center">
-  <h1>lapbar 🎢</h1>
-  <p>비싼 모델을 머리로, 싼 모델을 손발로.</p>
 
-[English](https://github.com/mysoul7306/lapbar/blob/main/README.md) | [한국어](https://github.com/mysoul7306/lapbar/blob/main/README.ko.md)
+<a href="https://github.com/mysoul7306/lapbar"><img src="https://raw.githubusercontent.com/mysoul7306/lapbar/main/docs/assets/logo.svg" alt="lapbar logo: 롤러코스터 선로 위의 무릎 안전바" width="112"></a>
+
+# lapbar
+
+**비싼 모델을 머리로, 싼 모델을 손발로.**
+
+hook 이 강제하는 Claude Code 하네스와, 티어를 나눈 값어치를 보여 주는 리포트.<br />
+롤러코스터 무릎 안전바 (lap bar) 에서 따온 이름 - 자리에 붙잡아 주는 장치이지 가두는 우리가 아니다.
+
+[![PyPI](https://img.shields.io/pypi/v/lapbar?style=flat-square&color=419BFF)](https://pypi.org/project/lapbar/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/mysoul7306/lapbar/blob/main/pyproject.toml)
+[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-2EA44F?style=flat-square)](https://github.com/mysoul7306/lapbar/blob/main/pyproject.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/mysoul7306/lapbar/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/mysoul7306/lapbar/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-F4C430?style=flat-square)](https://github.com/mysoul7306/lapbar/blob/main/LICENSE)
+
+<sub>[English](https://github.com/mysoul7306/lapbar/blob/main/README.md) · **한국어**</sub>
+
+[Quick Start](#quick-start) • [어떻게 동작하나](#어떻게-동작하나) • [설치 뒤 생기는 것](#설치-뒤-생기는-것) • [쓰는 법](#쓰는-법) • [올릴 때](#올릴-때-upgrading) • [리포트](#lapbar-report-가-재는-것) • [라이선스](#라이선스)
+
+<img src="https://raw.githubusercontent.com/mysoul7306/lapbar/main/docs/assets/hero.svg" alt="model 을 안 적은 Agent 호출은 subagent-model-guard 가 deny 하고, model 과 effort 를 적으면 통과한다. git push origin main 은 git-push-guard 가 deny 하고, feature 브랜치 push 는 통과한다. lapbar report, 저자의 10 일 (list price 추정): 실제 $3,100.75, 머리 모델 단가로는 $4,299.48, 절감 $1,198.73 (27.9%)." width="880">
+
+<sub>hook 이 돌려주는 답과 리포트의 세 줄 (둘 다 줄였다). 숫자는 <a href="#사례-하나-저자의-숫자">저자의 10 일</a> 을 list price 로 매긴 값이고, 누구나 그만큼 아낀다는 뜻은 아니다.</sub>
 
 </div>
 
-hook 이 강제하는 Claude Code 하네스와, 티어를 나눈 값어치를 보여 주는 리포트.
 `lapbar install` 이 hook, rules, skills, agent 몇 개를 `~/.claude` 에 깔고,
 `lapbar report` 가 내 transcript 를 읽어 같은 서브에이전트 요청을 머리 모델 단가로 매겼을 때보다 얼마나 싸게 했는지 보여 준다.
 
-롤러코스터 무릎 안전바 (lap bar) 에서 따온 이름 - 자리에 붙잡아 주는 장치이지 가두는 우리가 아니다.
+- 🧠 **서브에이전트 호출은 model 과 effort 를 적어야 한다.** 안 적으면 머리 모델을 그대로 상속하니 hook 이 deny 하고 무엇을 적을지 알려 준다. self-test 149 케이스.
+- 🚧 **보호 브랜치로 가는 push 는 deny.** develop / main / master / dev 와 내가 더한 이름. 머지는 AI 가, push 는 사람이. self-test 569 케이스.
+- 📊 **첫날부터 내 숫자로.** `lapbar report` 가 내 서브에이전트 요청을 머리 모델 단가로 다시 매긴다 (list price 추정치, 실청구가 아니다). 머리가 fable, 서브에이전트가 대부분 opus 였던 [저자의 10 일](#사례-하나-저자의-숫자) 은 머리 비용까지 합쳐 $4,299.48 대신 $3,100.75, 27.9% 적었다.
+- 🪶 **의존성 0.** Python 3.11+ 표준 라이브러리만 쓴다. `install` 은 내용이 다른 내 파일을 그대로 두고, `--force` 로만 백업을 남기고 덮는다.
 
 ## Quick Start
 
@@ -240,7 +261,7 @@ lapbar report --json                   # 같은 리포트를 JSON 으로
 |---|---|
 | 요청 수 | 17,432 (머리 6,852, 서브에이전트 10,580, 그중 workflow 8,031) |
 | 실제 비용 (list price 추정) | $3,100.75 |
-| 같은 서브에이전트 요청을 머리 단가로 | $4,299.48 |
+| 같은 서브에이전트 요청을 머리 단가로 매긴 총액 | $4,299.48 |
 | **절감** | **$1,198.73** - 가정 비용 대비 27.9% |
 
 머리 쪽 비용 ($1,930) 은 양쪽이 같으니 서브에이전트 몫만 보면 $2,369 에서 $1,171 로 (× 0.49). 서브에이전트 토큰의 94% 가 cache read 인데 거기서 fable / opus 격차는 1.25배뿐이라, 2.5배만큼 싸지지는 않는다.
