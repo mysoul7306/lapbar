@@ -16,8 +16,11 @@ Judgement is conservative (fail-closed):
   (`develop&`, `feat/x)`, `feat/x }`) are not part of a name, and a quoted symbol is only a letter.
 - An expansion in the remote, an option or a refspec (`$B`, `$(...)`, backticks, `<(...)`, `{a,b}`) hides what git gets, so deny - on a feature branch
   too. One exception: a whole refspec `$(git branch --show-current)` (or `rev-parse --abbrev-ref HEAD`, `symbolic-ref --short HEAD`) is read as HEAD.
-- A git push inside quotes, `bash -c` or an ssh remote string is denied (the message says to move it out).
-  A heredoc body is read line by line: it may be fed to a shell. An apostrophe in it does not block the command.
+- A git push inside a one-line quoted text (`bash -c '...'`, `eval`, an ssh remote string) is denied (the message says to move it out).
+  A quoted text of several lines and a heredoc body are read as scripts of their own (they may be fed to a shell), and each push in them is
+  judged by where it goes (in a quoted text it has to name its destination). A body that cannot be read as a script is read line by line; an apostrophe alone does not block the command.
+- Only variables that can change what a push does block every git command (`GIT_CONFIG*`, `GIT_DIR`, `GIT_WORK_TREE`, `HOME` ...);
+  another `GIT_*` variable blocks a command only when the word push is in it.
 - A feature branch push passes untouched (no output).
 
 More protected names, for repos with other integration branches (both comma-separated, empty by default, additive only -
@@ -44,7 +47,10 @@ import typing
 PROTECTED = ("develop", "main", "master", "dev")
 EXTRA_BRANCHES_ENV = "PUSH_GUARD_EXTRA_BRANCHES"   # more exact names to block
 EXTRA_PREFIXES_ENV = "PUSH_GUARD_EXTRA_PREFIXES"   # more name heads to block: release_ blocks release_2026, not feat/release_x or releasex
-GIT_GLOBAL_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path")
+GIT_GLOBAL_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--attr-source", "--super-prefix", "--config-env")
+GIT_GLOBAL_FLAGS = frozenset("""-p -P --paginate --no-pager --bare --no-replace-objects --no-lazy-fetch --no-optional-locks --no-advice
+ --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --version -v --help -h --html-path --man-path --info-path""".split())   # global options that take no value: the word after them is the subcommand
+CONFIG_DEFINES = ("alias.", "include.", "includeif.")
 # Only options that also take their value as a separate argument (-o is handled in _takes_value). --force-with-lease and --signed take a value only via `=`,
 # and --force-if-includes is a flag: listing it here would swallow the next argument (the remote) and shift the branch into the remote slot (2026-10-22 security review).
 # Each one with the shortest form git still accepts for it.
@@ -56,7 +62,9 @@ PUSH_EVERYTHING = ("--all", "--mirror", "--branches")
 CONFIG_OVERRIDE_PREFIXES = ("push.", "remote.", "branch.", "alias.", "include.", "includeif.", "url.", "core.hookspath")
 ALIAS_DEFINE = re.compile(r"(?<![\w.-])git\b[^\n;&|]*?(?:\s-c\s+alias\.|\s+config\b[^\n;&|]*\balias\.)", re.IGNORECASE)
 # Every git config injection path - they can change alias and push settings from outside the command line, so fail-closed (2026-10-22 security review, round 2).
-CONFIG_INJECT = re.compile(r"--config-env\b|(?<![\w-])(GIT_[A-Z_]+|HOME|XDG_CONFIG_HOME)=")
+CONFIG_INJECT = re.compile(r"--config-env\b|(?<![\w-])(GIT_CONFIG[A-Z_]*|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_NAMESPACE|GIT_EXEC_PATH|GIT_CEILING_DIRECTORIES"
+                           r"|GIT_DISCOVERY_ACROSS_FILESYSTEM|HOME|XDG_CONFIG_HOME)=")   # the variables that change which repository, config or git program a push uses
+OTHER_GIT_ENV = re.compile(r"(?<![\w-])GIT_[A-Z_]+=")   # any other GIT_ variable: blocks only a command that holds the word push
 KNOWN_SUBCOMMANDS = frozenset("""add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry-pick
  clean clone commit config count-objects describe diff fetch filter-branch for-each-ref format-patch fsck gc grep help init
  log ls-files ls-remote ls-tree merge merge-base mv name-rev notes prune pull push rebase reflog remote repack replace
@@ -73,10 +81,13 @@ PLAIN = re.compile(r"[^ \t\r\n;&|()<>$`'\"\\]+")
 IN_DOUBLE = re.compile(r"[^\"\\$`]*")
 BACKTICKS = re.compile(r"`((?:[^`\\]|\\.)*)`", re.DOTALL)
 ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
-REDIRECT = re.compile(r"&?>>?[&|]?(?!\()|<<<|<<-?|<>|<&|<(?!\()")   # not `<(` and `>(`: those are substitutions
+REDIRECT = re.compile(r"&?>>?&?\|?(?!\()|<<<|<<-?|<>|<&|<(?!\()")   # not `<(` and `>(`: those are substitutions
 FILE_DESCRIPTOR = re.compile(r"\d+|\{\w+\}")
 BRACE_EXPANSION = re.compile(r"\{.*(?:,|\.\.).*\}")
 LINE_END = re.compile(r"(?<!\\)\n|\Z")
+LOOSE_PUSH = re.compile(r"(?<![\w.-])git\b(?:\s+(?:[-$`{]|\d*[<>]|&>)\S*(?:\s+\S+)*?)?\s+push(?![\w./-])")   # a net for a line that cannot be trusted: git, an option, an expansion or a redirect, anything, push
+ANSI_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
+ANSI_NAMED = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}
 CLOBBER = ">!"   # `>! x` redirects to x in zsh, but in bash it writes a file named ! and x stays an argument - ambiguous, so deny
 # The only substitutions that are understood, as a whole refspec: they name the current branch.
 CURRENT_BRANCH = re.compile(r"(\"?)\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*\)\1")
@@ -85,6 +96,9 @@ SHELL_LEFTOVER = re.compile(r"[()<>&;|?\[]|\$$")
 BEFORE_A_COMMAND = frozenset("if then elif else while until do ! { time exec command env sudo nohup".split())
 ASSIGNMENT = re.compile(r"\w+\+?=.*", re.DOTALL)
 NOT_IN_BRANCH_NAME = re.compile(r"[\s*?\[~^:\\]")
+
+
+ALIAS_DEFINE_REASON = "Blocked: a command that defines a git alias or passes -c alias.* cannot be judged for push."
 
 
 def branch_name(ref):
@@ -153,15 +167,18 @@ def _git(args, cwd):
 def resolve_targets(cwd, include_upstream):
     """Returns the current branch name (plus, when there is no refspec at all, the remote branch that @{push}
     and @{upstream} point at - push.default=upstream sends it there). None when it cannot be resolved."""
-    head = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
-    if not head or head == "HEAD":
+    head = _git(["symbolic-ref", "-q", "HEAD"], cwd)   # the full name: with a tag of the same name, --abbrev-ref says heads/<branch>
+    if not head or not head.startswith("refs/heads/"):
         return None
+    head = head.removeprefix("refs/heads/")
     targets = {head}
     if include_upstream:
         for ref in ("@{push}", "@{upstream}"):
             remote_ref = _git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", ref], cwd)
             if remote_ref and "/" in remote_ref:
                 targets.add(remote_ref.split("/", 1)[1])
+        named = _git(["for-each-ref", "--format=%(push:remoteref) %(upstream:remoteref)", "refs/heads/" + head], cwd)
+        targets.update(branch_name(ref) for ref in (named or "").split())
     return targets
 
 
@@ -188,12 +205,14 @@ class Reader:
     """Splits shell text into simple commands the way a shell does. The one place that decides what a push argument is, in this order:
     a comment is nothing; a redirect goes away with its target; an expansion marks its word; only then do unquoted symbols end the command.
     `commands` = (where, words): where is "" for a plain command, "$(" inside a substitution, "=(" inside an array or other stuck parentheses.
-    A heredoc body is skipped here - read_twice reads it line by line."""
+    A heredoc body is not read here - read_script reads each one as a script of its own."""
 
-    def __init__(self, text, pos=0, one_line=False, in_heredoc=False):
+    def __init__(self, text, pos=0, one_line=False, in_heredoc=False, live_comments=False, eager_comments=True):
         self.text, self.pos, self.one_line = text, pos, one_line
         self.in_heredoc = in_heredoc   # an unquoted heredoc expands `$` before its reader sees the quotes around it
-        self.commands, self.bodies, self.visible, self.shown_to = [], [], "", pos
+        self.live_comments = live_comments   # an expanding heredoc runs substitutions in every line, comment lines too
+        self.eager_comments, self.tests = eager_comments, 0   # which of the two readings of `#` this is - read_script does both
+        self.commands, self.bodies = [], []
 
     def read(self, where="", closer=""):
         """Reads to the end (one_line: of this line), or to the `)` closing this nesting. ValueError when a quote or parenthesis stays open."""
@@ -202,7 +221,8 @@ class Reader:
             self.pos = BLANKS.match(self.text, self.pos).end()
             ch = self.text[self.pos:self.pos + 1]
             operator = REDIRECT.match(self.text, self.pos)
-            if ch == "#":
+            # eager: every `#` that starts a word; otherwise only after a blank and outside [[ ]] (`(^|#)`, zsh `(a)#b` are patterns)
+            if ch == "#" and (self.eager_comments or (not self.tests and (self.pos == 0 or self.text[self.pos - 1] in " \t\r\n"))):
                 self._skip_comment()
             elif operator:
                 if word_end == self.pos and FILE_DESCRIPTOR.fullmatch(words[-1].source):
@@ -232,13 +252,15 @@ class Reader:
                         self.commands.append((where, tuple(words)))
                     if all(before.source in BEFORE_A_COMMAND for before in words) or words[-1].source == "in":
                         cases = max(0, cases + (word.source == "case") - (word.source == "esac"))
+                        self.tests += word.source == "[["
+                    self.tests = 0 if word.source == "]]" else self.tests
                     words.append(word)
                     word_end = self.pos
                 redirect = ""
 
     def _redirect_target(self, where, redirect, word, words, heredocs):
         if redirect in ("<<", "<<-"):
-            heredocs.append((word.text, redirect == "<<-"))
+            heredocs.append((word.text, redirect == "<<-", word.source == word.text))
         elif word.source == "!":
             words.append(Word(CLOBBER, CLOBBER, True))
         else:
@@ -247,15 +269,18 @@ class Reader:
     def _skip_comment(self):
         end = self.text.find("\n", self.pos)
         end = len(self.text) if end < 0 else end
-        self.visible += self.text[self.shown_to:self.pos]
-        self.pos = self.shown_to = end
+        while self.live_comments and self.pos < end:
+            if self.text[self.pos] in "$`":
+                self._expansion(in_double=True)
+            else:
+                self.pos += 2 if self.text[self.pos] == "\\" else 1
+        self.pos = max(self.pos, end)
 
     def _skip_heredocs(self, heredocs):
-        for delimiter, tabs in heredocs:
+        for delimiter, tabs, expanding in heredocs:
             last = re.compile("^%s%s$" % ("\t*" if tabs else "", re.escape(delimiter)), re.MULTILINE).search(self.text, self.pos)
-            self.bodies.append((self.pos, last.start() if last else len(self.text)))
-            if last:
-                self.pos = min(last.end() + 1, len(self.text))
+            self.bodies.append((self.text[self.pos:last.start() if last else len(self.text)], expanding))
+            self.pos = min(last.end() + 1, len(self.text)) if last else len(self.text)   # no end mark: the rest is the body, read once
 
     def _word(self):
         start, text, bare, expands = self.pos, "", "", False
@@ -272,6 +297,8 @@ class Reader:
             elif ch == "(" and self.pos > start:
                 piece = self._nested("=(")
             elif ch in "$`":
+                fixed = ANSI_QUOTED.match(self.text, self.pos)   # $'...' with no escape in it is a fixed text; with one it counts as an expansion
+                hidden = not (fixed and "\\" not in fixed.group(1))
                 piece = self._expansion()
             elif ch in "'\"\\":
                 piece, hidden = self._quoted(ch)
@@ -324,9 +351,12 @@ class Reader:
     def _expansion(self, in_double=False):
         start, two = self.pos, self.text[self.pos:self.pos + 2]
         if two[0] == "`":
-            inner = Reader(re.sub(r"\\([\\`$])", r"\1", self._pass(BACKTICKS.match(self.text, self.pos)).group(1)))
-            inner.read("$(")
-            self.commands += inner.commands
+            inner = Reader(re.sub(r"\\([\\`$])", r"\1", self._pass(BACKTICKS.match(self.text, self.pos)).group(1)), eager_comments=self.eager_comments)
+            try:
+                inner.read("$(")
+            finally:   # a shell runs what it could read before the text broke
+                self.commands += inner.commands
+                self.bodies += inner.bodies
             return "(...)"
         if two == "$(":
             self.pos += 1
@@ -335,7 +365,7 @@ class Reader:
             self._braced(in_double)
             return self.text[start:self.pos].replace(":-", ": ")   # a default value may hold a push
         if two == "$'" and not in_double:
-            return self._pass(ANSI_QUOTED.match(self.text, self.pos)).group(1)
+            return _ansi(self._pass(ANSI_QUOTED.match(self.text, self.pos)).group(1))
         self.pos += 1
         return "" if two == '$"' and not in_double else "$"
 
@@ -362,44 +392,72 @@ def _unquoted(text):
 
 
 def _is_git(text):
-    return text == "git" or text.endswith("/git")
+    return text in ("git", "=git") or text.endswith("/git")   # =git: the path of git in zsh
 
 
 class Reading(typing.NamedTuple):
     commands: list      # (where, words), see Reader
-    unread: list        # lines that show a push which did not come out as a command, or that cannot be read
-    lines: frozenset    # lines that were read and are judged on their own
+    unread: list        # lines that show a push which did not come out as a command
 
 
-def read_twice(command):
-    """Reads a shell text as a whole, then line by line. The second reading covers heredoc bodies (they may be fed to a shell), a text whose
-    quotes do not match, and the lines of a quoted text. A line that cannot be read alone is fine when the whole could be read around it."""
-    commands, unread, lines, pos, whole = [], [], set(), 0, Reader(command)
-    try:
-        whole.read()
-        commands, bodies = whole.commands, whole.bodies
-    except ValueError:
-        bodies = [(0, len(command))]
-    while pos < len(command):
-        end = LINE_END.search(command, pos).end()
-        source = _unquoted(command[pos:end])
-        if "git" in source:
-            in_heredoc = any(start <= pos < stop for start, stop in bodies)
-            line, found, readable = Reader(command, pos, one_line=True, in_heredoc=in_heredoc), [], True
-            try:
-                line.read()
-                found, end = line.commands, line.pos + 1
-                source = line.visible + command[line.shown_to:line.pos]
-            except ValueError:
-                readable = False
+def _ansi(text, cut=True):
+    """What $'...' stands for: the shell turns its escapes into characters before anything runs."""
+    def one(match):
+        escape = match.group(1)
+        if escape[0] in "xuU" and len(escape) > 1:
+            return chr(int(escape[1:], 16))
+        if escape[0] in "01234567":
+            return chr(int(escape, 8) & 0xFF)
+        if escape[0] == "c" and len(escape) > 1:
+            return "\x7f" if escape[1] == "?" else chr(ord(escape[1].upper()) & 0x1f)
+        return ANSI_NAMED.get(escape, escape)
+    value = ANSI_ESCAPE.sub(one, text)
+    return value.split("\0")[0] if cut else value   # a shell ends the value at a NUL
+
+
+def read_script(text, in_heredoc=False, live_comments=False, depth=0):
+    """Reads a text as a shell script. A heredoc body is a script of its own (it may be fed to a shell), at any depth.
+    A text that cannot be read whole (an apostrophe in a note) keeps the commands read before that point and is read line by line."""
+    if depth > MAX_BODY_DEPTH:
+        return _read_lines(text)
+    commands, unread, bodies = [], [], []
+    for eager in (True, False) if "#" in text else (True,):   # shells may disagree about a `#`: both readings are judged
+        whole = Reader(text, in_heredoc=in_heredoc, live_comments=live_comments, eager_comments=eager)
+        try:
+            whole.read()
+        except ValueError:
+            lines = _read_lines(text)
+            commands, unread = commands + lines.commands, unread + lines.unread
+        commands = commands + whole.commands
+        bodies += [body for body in whole.bodies if body not in bodies]
+    for body, expanding in bodies:
+        inner = read_script(body, in_heredoc=True, live_comments=expanding, depth=depth + 1)
+        commands, unread = commands + inner.commands, unread + inner.unread
+    return Reading(list(dict.fromkeys(commands)), unread)
+
+
+def _read_lines(text):
+    """Line by line, each one alone. A quote left open on the line before is not known here, so a line may only look like a comment:
+    a line that shows more `git ... push` than the pushes read from it is unread."""
+    commands, unread, pos = [], [], 0
+    while pos < len(text):
+        end = LINE_END.search(text, pos).end()
+        if "git" in _probe(text[pos:end]):
+            found, stop = [], end
+            for eager in (True, False) if "#" in text[pos:end] else (True,):
+                line = Reader(text, pos, one_line=True, in_heredoc=True, live_comments=True, eager_comments=eager)
+                try:
+                    line.read()
+                    found, stop = found + line.commands, max(stop, line.pos + 1)
+                except ValueError:
+                    pass
+            found, end = list(dict.fromkeys(found)), stop
             shown = sum(1 for _, words in found for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i))
-            if len(RAW_PUSH.findall(source)) <= shown:
-                lines.add(_unquoted(command[pos:end]).strip())
-            elif readable or in_heredoc:
-                unread.append(command[pos:end])
+            if len(LOOSE_PUSH.findall(_probe(text[pos:end]))) > shown:
+                unread.append(text[pos:end])
             commands = commands + found
         pos = end
-    return Reading(list(dict.fromkeys(commands)), unread, frozenset(lines))
+    return Reading(commands, unread)
 
 
 def _short_for(token, options):
@@ -415,36 +473,73 @@ def _takes_value(token, following):
     return option is not None and (option != "--recurse-submodules" or following.lower() in RECURSE_VALUES)
 
 
-def parse_push(words, start):
-    """words[start] is git. Returns a dict if this is the push subcommand, otherwise None."""
-    i = start + 1
-    repo_dir = None
-    override = False
+def _probe(text):
+    """The letters a shell would see, for a quick 'is it there at all' test: quotes and backslashes resolved, braces and $IFS as blanks,
+    and $'...' escapes resolved at every level of wrapping (the levels follow each other in the result)."""
+    levels = [text]
+    while "$'" in levels[-1] and len(levels) <= MAX_QUOTING_DEPTH + 1:
+        levels.append(_ansi(levels[-1], cut=False).replace("\0", " "))
+    return re.sub(r"\$\{?IFS\}?|[{},]", " ", _unquoted(re.sub(r"\$(?=['\"])", "", "\n".join(levels))))
+
+
+def _global_options(words, start, greedy=False):
+    """words[start] is git. Returns (index of the first word that is not a global option, the -C folder, a config override, an alias or include given by -c).
+    greedy: an option this guard does not know is taken to use the next word as its value, as git may."""
+    i, repo_dir, override, defines = start + 1, None, False, False
     while i < len(words) and (words[i].text.startswith("-") or words[i].expands):
         t = words[i].text
         if t in GIT_GLOBAL_WITH_VALUE:
-            value = words[i + 1].text if i + 1 < len(words) else None
+            value = words[i + 1].text if i + 1 < len(words) else ""
             if t == "-C":
-                repo_dir = value
-            if t == "-c" and (value or "").lower().startswith(CONFIG_OVERRIDE_PREFIXES):
-                override = True
+                repo_dir = os.path.expanduser(value) if value and words[i + 1].source.startswith("~") else value
+            if t == "-c":
+                override = override or value.lower().startswith(CONFIG_OVERRIDE_PREFIXES)
+                defines = defines or value.lower().startswith(CONFIG_DEFINES)
             if t in ("--git-dir", "--work-tree", "--namespace"):
                 override = True
             i += 2
         else:
             if t.startswith(("--git-dir=", "--work-tree=", "--namespace=")):
                 override = True
-            i += 1
+            unknown = greedy and t.startswith("-") and "=" not in t and t not in GIT_GLOBAL_FLAGS and not words[i].expands
+            i += 2 if unknown else 1
+    return i, repo_dir, override, defines
+
+
+def _subtree_push(words, i):
+    """words[i] is subtree. The index of its push word (`git subtree push --prefix=dist origin main` starts a real push), or i."""
+    j = i + 1
+    while j < len(words) and words[j].text != "push" and (words[j].text.startswith("-") or words[j - 1].text.startswith("-")):
+        j += 1
+    return j if j < len(words) and words[j].text == "push" else i
+
+
+def _may_be_push(words, idx):
+    """Whether a git command that did not read as a push may still be one: an unknown option that uses the next word as its value
+    (`git --attr-source HEAD push`), a word the shell expands into a push (`git {push,origin,develop}`), or a word that holds more than
+    the subcommand and is split again by eval or a remote shell (`eval git "push origin develop"`)."""
+    if parse_push(words, idx, greedy=True) is not None:
+        return True
+    i = _global_options(words, idx)[0]
+    if any(word.expands and "push" in _unquoted(word.source) + word.text for word in words[idx + 1:i]):
+        return True
+    return i < len(words) and words[i].text != "push" and words[i].text.split()[:1] == ["push"]
+
+
+def parse_push(words, start, greedy=False):
+    """words[start] is git. Returns a dict if this is the push subcommand, otherwise None."""
+    i, repo_dir, override = _global_options(words, start, greedy)[:3]
+    if i < len(words) and words[i].text == "subtree":
+        i = _subtree_push(words, i)
     if i >= len(words) or words[i].text != "push":
         return None
-    opts, positional = [], []
+    positional = []
     delete = all_or_mirror = False
     hides = any(word.expands for word in words[i + 1:])
     i += 1
     while i < len(words):
         t = words[i].text
         if t.startswith("-"):
-            opts.append(t)
             if _short_for(t, PUSH_EVERYTHING):
                 all_or_mirror = True
             if t == "-d" or _short_for(t, ("--delete",)):
@@ -456,24 +551,24 @@ def parse_push(words, start):
             hides = hides or (t == CURRENT and not positional)   # only understood as a refspec, not as the remote
             positional.append(t)
         i += 1
-    return {"repo_dir": repo_dir, "opts": opts, "positional": positional, "delete": delete,
+    return {"repo_dir": repo_dir, "positional": positional, "delete": delete,
             "all_or_mirror": all_or_mirror, "override": override, "hides": hides}
 
 
 def judge(command, cwd):
     """A deny reason string, or None (pass)."""
-    if CONFIG_INJECT.search(command) and _mentions_git(command):
+    if (CONFIG_INJECT.search(command) or (OTHER_GIT_ENV.search(command) and "push" in _probe(command))) and _mentions_git(command):
         return "Blocked: a command with git config injection (--config-env, GIT_CONFIG_* env) cannot be judged for push."
     if ALIAS_DEFINE.search(command):
-        return "Blocked: a command that defines a git alias or passes -c alias.* cannot be judged for push."
+        return ALIAS_DEFINE_REASON
     alias_reason = alias_push_reason(command, cwd)
     if alias_reason:
         return alias_reason
-    if "git" not in _unquoted(command):
+    if "git" not in _probe(command):
         return None
-    reading = read_twice(command)
+    reading = read_script(command)
     for where, words in reading.commands:
-        reason = _command_reason(where, words, cwd, reading.lines)
+        reason = _command_reason(where, words, cwd)
         if reason:
             return reason
     return _hidden_reason(reading.unread[0]) if reading.unread else None
@@ -484,23 +579,82 @@ def _hidden_reason(text):
             "`%s`. Move the push out into a top-level command and retry." % text.strip()[:120])
 
 
-def _command_reason(where, words, cwd, judged_lines):
+MAX_QUOTING_DEPTH = 3
+MAX_BODY_DEPTH = 40   # heredoc bodies nested deeper than this are read line by line
+REJOINERS = ("eval", "ssh")   # these join their arguments with blanks and hand the result to a shell
+
+
+def _holds_push(text, depth=0):
+    """Whether a text, read as a shell script, starts a git push at any quoting depth (`eval 'git -c "a=b c" push'`).
+    Too deep to read counts as yes when the words git and push are both there."""
+    plain = _probe(text)
+    if "git" not in plain or "push" not in plain:
+        return False
+    if RAW_PUSH.search(plain) or depth >= MAX_QUOTING_DEPTH:
+        return True
+    reading = read_script(text, in_heredoc=True)   # the outer shell has already replaced a `$x`, also inside this text's single quotes
+    if reading.unread:
+        return True
+    for _, words in reading.commands:
+        for idx, word in enumerate(words):
+            if _is_git(word.text) and (parse_push(words, idx) is not None or _may_be_push(words, idx) or _global_options(words, idx)[3]):
+                return True
+            if word.text != text and _holds_push(word.text, depth + 1):
+                return True
+    return False
+
+
+def _word_reason(text, cwd, depth):
+    """A deny reason for what a word holds when a shell reads it as a script, or None. One line with a push is refused
+    (`bash -c 'git push'`); several lines are judged like a heredoc body, each push by where it goes."""
+    plain = _probe(text)
+    if "git" not in plain or "push" not in plain:
+        return None
+    if "\n" not in text.replace("\\\n", ""):
+        return _hidden_reason(text) if _holds_push(text) else None
+    return _script_reason(text, cwd, depth)
+
+
+def _script_reason(text, cwd, depth):
+    """A deny reason for a text read as a script of its own, each push in it judged by where it goes, or None."""
+    if depth >= MAX_QUOTING_DEPTH:
+        return _hidden_reason(text)
+    reading = read_script(text, in_heredoc=True)
+    for where, words in reading.commands:
+        reason = _command_reason(where, words, cwd, depth + 1, resolve=False)   # a quoted script may run somewhere else: the branch here says nothing
+        if reason:
+            return reason
+    return _hidden_reason(reading.unread[0]) if reading.unread else None
+
+
+def _command_reason(where, words, cwd, depth=0, resolve=True):
     """A deny reason for one simple command, or None. `where` is what Reader found around it."""
     texts = [word.text for word in words]
+    head = next((word for word in words if word.text not in BEFORE_A_COMMAND and not ASSIGNMENT.fullmatch(word.text)), None)
+    if head and head.expands and "$'" in head.source and "\\" in head.source and "push" in _probe(" ".join(word.source for word in words)):
+        return _hidden_reason(" ".join(word.source for word in words))   # a command word built from $'...' escapes: the guard and the shell may decode it differently
     for idx, text in enumerate(texts):
-        if any(RAW_PUSH.search(line) and line.strip() not in judged_lines for line in _unquoted(text).split("\n")):
-            return _hidden_reason(text)
+        reason = _word_reason(text, cwd, depth)
+        if reason:
+            return reason
         if not _is_git(text):
             continue
         push = parse_push(words, idx)
-        if push is None:
+        if _global_options(words, idx)[3]:
+            reason = ALIAS_DEFINE_REASON
+        elif push is None:
             reason = _alias_reason(texts, idx, cwd)
+            if not reason and _may_be_push(words, idx):
+                reason = _hidden_reason(" ".join(texts))
         elif where == "=(" or (where == "$(" and not all(t in BEFORE_A_COMMAND or ASSIGNMENT.fullmatch(t) for t in texts[:idx])):
             reason = _hidden_reason(" ".join(texts))   # `$(echo git push) origin develop`: the words are data and run somewhere else
         else:
-            reason = judge_push(push, cwd, " ".join(word.source for word in words))
+            reason = judge_push(push, cwd, " ".join(word.source for word in words), resolve)
         if reason:
             return reason
+    head = next((t for t in texts if t not in BEFORE_A_COMMAND and not ASSIGNMENT.fullmatch(t)), "")
+    if head in REJOINERS and len(texts) > texts.index(head) + 1:
+        return _script_reason(" ".join(texts[texts.index(head) + 1:]), cwd, depth)
     return None
 
 
@@ -542,7 +696,7 @@ def _alias_reason(tokens, idx, cwd):
     name = re.split(r"[()<>&;]", tokens[j])[0] if j < len(tokens) else ""
     if name in KNOWN_SUBCOMMANDS or not re.fullmatch(r"[A-Za-z][\w-]*", name):
         return None
-    expansion = _git_alias(repo_dir or cwd or os.getcwd(), name)
+    expansion = _git_alias(os.path.join(cwd or os.getcwd(), os.path.expanduser(repo_dir or "")), name)
     if expansion and (expansion.startswith("!") or re.search(r"(?<![\w/.-])push(?![\w./-])", expansion)):
         return "Blocked: `git %s` is an alias that can expand to a push (use git push directly instead of the alias)." % name
     return None
@@ -558,7 +712,7 @@ def _git_alias(repo_dir, name):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def judge_push(push, cwd, segment):
+def judge_push(push, cwd, segment, resolve=True):
     problem = env_problem()
     if problem:
         return problem
@@ -578,12 +732,14 @@ def judge_push(push, cwd, segment):
     named = [CURRENT if spec == CURRENT else dst_of(spec) for spec in refspecs]
     need_resolve = no_refspec or None in named
     targets.update(name for name in named if name not in (None, CURRENT))
+    if (need_resolve or CURRENT in named) and not resolve:
+        return _hidden_reason(segment)
     if (need_resolve or CURRENT in named) and push["override"]:
         return ("Blocked: a config override (-c push.*/remote.*/branch.*, --git-dir) with a push that has no refspec "
                 "cannot be judged for its target: `%s`." % segment[:120])
     here = cwd or os.getcwd()
     # The substitution runs where the shell is, not in the -C folder.
-    for repo_dir in [push["repo_dir"] or here] * need_resolve + [here] * (CURRENT in named):
+    for repo_dir in [os.path.join(here, push["repo_dir"] or "")] * need_resolve + [here] * (CURRENT in named):
         resolved = resolve_targets(repo_dir, include_upstream=no_refspec)
         if resolved is None:
             return ("Blocked: `%s` has no refspec and could not resolve the current branch (outside a repo or detached). "
@@ -597,7 +753,7 @@ def judge_push(push, cwd, segment):
 
 def main():
     try:
-        payload = json.load(sys.stdin)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except Exception:
         return 0
     if payload.get("tool_name") != "Bash":
@@ -765,7 +921,7 @@ def _reader_cases(case, on_develop, on_feature):
             ("git push origin $B", "a shell symbol"), ('git push origin "$B"', "a shell symbol"), ("git push origin `git branch --show-current`", "a shell symbol"), ("git push origin ${B}", "a shell symbol"),
             ("git push origin {develop,feat/x}", "a shell symbol"), ("git push origin feat/{a..c}", "a shell symbol"), ("git push origin <(echo a)", "a shell symbol"),
             ("git push $(git branch --show-current)", "a shell symbol"), ("git push -o $(git branch --show-current) origin feat/x", "a shell symbol"),
-            ("git push origin HEAD:$(git branch --show-current)", "a shell symbol"), ("git push origin feat/x$(true)", "a shell symbol"), ("git push origin $'feat/x'", "a shell symbol"),
+            ("git push origin HEAD:$(git branch --show-current)", "a shell symbol"), ("git push origin feat/x$(true)", "a shell symbol"),
             ("git push origin [d]evelop", "a shell symbol"), ("git push origin feat/x(N)", "a shell symbol"), ("git push o(N) feat/x", "a shell symbol"), ("git push <(echo a) feat/x", "a shell symbol"),
             ("git push origin $(git branch --show-current):develop", "a shell symbol"), ("bash <<EOF\ngit push origin '$B'\nEOF", "a shell symbol"), ("bash <<EOF\ngit push origin \\$B\nEOF", "a shell symbol"),
             ('bash <<EOF\ngit push origin "\\$B"\nEOF', "a shell symbol"), ("(bash <<EOF\ngit push origin '$B'\nEOF)", "a shell symbol"),
@@ -781,10 +937,14 @@ def _reader_cases(case, on_develop, on_feature):
             ("a=(git push origin); $a develop", "inside quotes"), ("a=( git push origin ); $a develop", "inside quotes"), ("$(echo git push) origin develop", "inside quotes"),
             ("bash -c '\"git\" push origin develop'", "inside quotes"), ("bash <<< \"'git' push origin develop\"", "inside quotes"), ("echo ${A:-git push origin develop}", "inside quotes"),
             ("cat <<'EOF'\ndon't 'git' push origin develop\nEOF", "inside quotes"), ("echo it's; 'git' push origin develop", "inside quotes"),
-            ('bash -c "git push origin feat/x\ntrue"', "inside quotes"), ("bash -c '\ngit push origin develop\n'", "pushes to develop."),
-            ("git --attr-source HEAD push origin develop", "inside quotes")):
+            ("bash -c '\ngit push origin develop\n'", "pushes to develop."),
+            ("bash -c 'echo \"\n#\"; git push origin develop'", "pushes to develop."), ("sh -c 'printf \"a\n#b\"; git push origin main'", "pushes to main."), ("ssh host 'echo \"\n# note\"; git push origin develop'", "pushes to develop."),
+            ("eval 'git \\\n push origin develop'", "inside quotes"), ("eval 'git -c \"a=b c\" push origin develop'", "inside quotes"), ("bash -c \"bash -c 'git -c a=b\\ c push origin develop'\"", "inside quotes"), ("bash -c '# c\ngit \\\n push origin develop'", "pushes to develop."),
+            ("git --attr-source HEAD push origin develop", "pushes to develop.")):
         case("on feat/x: %r → deny" % command, command, on_feature, True, needle)
     case("on develop: 'git push origin $B' → deny", "git push origin $B", on_develop, True, "a shell symbol")
+    for command in ('git commit -m "docs: mention git and push"', "python3 hooks/git-push-guard.py --self-test", 'echo "the git guard blocks a push"'):
+        case("on feat/x: %r → pass" % command, command, on_feature, False)
     for command in (   # everyday forms that must keep passing
             "git push origin feat/x  # first push (no PR yet)", "git push origin feat/x # done & dusted", "git push origin feat/x # don't merge $YET {a,b}",
             "git commit -F - <<'EOF'\nfix: don't let the git guard block a push\nEOF", "cat > notes.md <<'EOF'\ndon't forget\ngit push origin feat/x\nit's done\nEOF",
@@ -802,6 +962,44 @@ def _reader_cases(case, on_develop, on_feature):
     # the substitution names the branch of the folder the shell is in, not of the -C folder
     case("-C <develop> + $(git branch --show-current) → pass", 'git -C "%s" push origin $(git branch --show-current)' % on_develop, on_feature, False)
     case("-C <feat/x> + $(git branch --show-current) → deny", 'git -C "%s" push origin $(git branch --show-current)' % on_feature, on_develop, True, "pushes to develop.")
+    # a quoted text and a heredoc body are read whole: a quote that opens on one line still holds on the next
+    for command in ("sh -c 'echo \"\n#\"; git -c \"a=b c\" push'", "bash <<EOF\nbash -c \"echo '\n#'; git push ;\"\nEOF", "eval 'git -c \"x=a\nb\" push'",
+                    "sh -c $'true\\ngit push'", "bash <<'EOF'\necho \"a\n# b\"; git push\nEOF", "echo `bash <<EOF\ngit push\nEOF\n`"):
+        local = command.startswith(("bash <<'EOF'", "echo `"))   # a heredoc body is judged by the branch of this folder, a quoted text has to name where its push goes
+        case("on develop: %r → deny" % command, command, on_develop, True)
+        case("on feat/x: %r → %s" % (command, "pass" if local else "deny"), command, on_feature, not local)
+    for command in ("bash <<'EOF'\nsh -c 'echo \"\n#\"; git push'\necho don't\nEOF", "bash <<'EOF'\nit's\n#\"; git -c \"a=b c\" push\nEOF"):
+        case("on feat/x: %r → deny" % command, command, on_feature, True, "inside quotes")
+    for command in ("git commit -F - <<'EOF'\nit's fine: git options and a push are described\nEOF", "bash <<'EOF'\n# git push origin develop\necho done\nEOF",
+                    "git status # git push origin develop", 'git commit -m "docs: use git\npush later"'):
+        case("on develop: %r → pass" % command, command, on_develop, False)
+    for command in ('bash -c "git push origin feat/x\ntrue"', "ssh host 'cd repo\ngit push origin feat/x'"):
+        case("on feat/x: %r → pass" % command, command, on_feature, False)
+    for command in ('bash -c "git push\ntrue"', 'bash -c "true\ngit --attr-source HEAD push"', "git --attr-source HEAD push"):
+        case("on develop: %r → deny" % command, command, on_develop, True)
+    # forms found by the read-only review, each one measured with real zsh and bash
+    shifts = "cat > f.py <<'EOF'\n" + "\n".join("X%d = 1 << %d" % (i, i) for i in range(60)) + "\nEOF\ngit push origin develop"
+    for command in ('git -c "alias.p=push origin develop" p', 'git -c user.name="a;b" -c alias.p=push p origin develop', 'git -c "include.path=/tmp/x" p',
+                    '[[ "fix (#12)" =~ (#[0-9]+) ]] && git push origin develop', "cat <<EOF\n# $(git push origin develop)\nEOF", "cat <<EOF\n# `git push origin develop`\nEOF",
+                    "git {push,origin,develop}", "git {push,origin} develop", "{git,push,origin,develop}", 'eval git "push origin develop"', 'eval "git -c a=b" "push origin develop"',
+                    "eval git push origin develop", "git${IFS}push${IFS}origin${IFS}develop", "$'\\x67it' push origin develop", 'bash -c "git $\'pu\\x73h\' origin develop"',
+                    "git push origin $'develop'", "=git push origin develop", "git push >&| log origin develop", "GIT_DIR=/tmp/x git status", "GIT_EDITOR=true git push origin feat/x",
+                    "git --attr-source HEAD push origin develop", "git subtree push --prefix=dist origin main", "git subtree -P dist push origin main", shifts,
+                    "(( x = 1 << 2 ))\ngit push origin develop", 'bash -c "true\ngit push"', "ssh host git push", "eval git push", 'bash -c "git push origin \'$B\'\ntrue"',
+                    "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
+                    "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop",
+                    "[[ x =~ (a| #) ]] && git push origin develop", "ls (a)#b && git push origin develop",
+                    "cat <<EOF\n# `git push origin develop && true\necho \"open`\nEOF", "cat <<'EOF'\nit's\ngit -c a=b $'pu\\x73h' origin \"develop\nEOF",
+                    "bash <<'EOF'\nbash <<X\ngit -c \"x=a\nb\" push origin develop\nX\necho don't\nEOF",
+                    "sh -c $'true\\nif true; then $\\'\\\\x67it\\' push origin develop\\nfi'", "bash -c 'git -c \"a=b c\" {push,origin,develop}'"):
+        case("on feat/x: %r → deny" % command[:70], command, on_feature, True)
+    for command in ("cat <<'EOF'\n# $(git push origin develop)\nEOF", "GIT_EDITOR=true git rebase --continue", "GIT_PAGER=cat git log", "git --no-pager stash push -m wip",
+                    "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
+                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
+        case("on feat/x: %r → pass" % command, command, on_feature, False)
+    subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
+    case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
+    subprocess.run(["git", "-C", on_develop, "tag", "-d", "develop"], check=True, capture_output=True)
 
 
 def _word_cases(check):

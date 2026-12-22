@@ -39,6 +39,8 @@ def body(head, items, max_bytes):
     return '\n'.join(out + [f'(+{more} more)'] if more > 0 else out)
 def first_time(sid, text):
     """True when this session has not seen this text yet, and remember it. True as well when the state file cannot be used."""
+    if not sid:   # no session id: nothing to tell sessions apart by, so tell every time
+        return True
     key = f'{sid}:{hashlib.sha256(text.encode()).hexdigest()[:16]}'
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
@@ -111,7 +113,7 @@ def main(payload, sid):
     except ValueError as e:
         fail(sid, f'memory-lint.json: {e}'); return
     try:
-        r = subprocess.run([sys.executable, LINT, *dirs, '--allow-ip', allow, '--days', '1'], capture_output=True, text=True, timeout=TIMEOUT)
+        r = subprocess.run([sys.executable, '-u', LINT, *dirs, '--allow-ip', allow, '--days', '1'], capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired as e:
         partial = e.stdout.decode('utf-8', 'replace') if isinstance(e.stdout, bytes) else e.stdout or ''
         fail(sid, f'timeout {TIMEOUT}s - run python3 ~/.claude/scripts/memory-lint.py by hand', hard_lines(partial), max_bytes); return
@@ -125,7 +127,7 @@ def main(payload, sid):
     emit(body(head, items, max_bytes))
 if __name__ == '__main__':
     payload = read_payload()
-    sid = str(payload.get('session_id') or 'nosession')
+    sid = str(payload.get('session_id') or '')
     try:
         main(payload, sid)
     except Exception as e:

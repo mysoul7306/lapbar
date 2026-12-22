@@ -1,84 +1,73 @@
-# lapbar 🎢
+<div align="center">
+  <h1>lapbar 🎢</h1>
+  <p>An expensive model for thinking, cheap models for the legwork.</p>
 
-> 🇰🇷 **한국어**: [README.ko.md](README.ko.md)
+[English](https://github.com/mysoul7306/lapbar/blob/main/README.md) | [한국어](https://github.com/mysoul7306/lapbar/blob/main/README.ko.md)
 
-*Named after the lap bar on a roller coaster: it keeps you in your seat, it is not a cage.*
+</div>
 
-**An expensive model for thinking, cheap models for the legwork - a Claude Code harness enforced by hooks, plus a report that shows what the split is worth.**
+A Claude Code harness enforced by hooks, plus a report that shows what the split is worth.
+`lapbar install` drops a small set of hooks, rules, skills and agents into `~/.claude`;
+`lapbar report` reads your own transcripts and shows how much cheaper your subagents were than the same requests at the head model's rate.
 
-> One line: `lapbar install` drops a small set of Claude Code hooks, rules and skills into `~/.claude`; `lapbar report` reads your own transcripts and shows how much cheaper your subagents were than the same requests at the head model's rate.
+Named after the lap bar on a roller coaster: it keeps you in your seat, it is not a cage.
 
-## Install
+## Quick Start
 
+**Requirements:** Python 3.11+ (standard library only, zero dependencies), [Claude Code](https://claude.ai/code) whose `Agent` tool has an `effort` parameter and which has the `Workflow` tool (latest as of 2026-10; without those, use the guards alone and skip `/lane` and `/review-lane`)
+
+```bash
+pipx install lapbar           # or: uv tool install lapbar
+lapbar install --dry-run      # what would be installed, nothing written
+lapbar install                # then restart Claude Code
+lapbar doctor                 # everything in place, hook self-tests pass
 ```
-# From PyPI
-pipx install lapbar                 # or: uv tool install lapbar
 
-# From source
+`lapbar install` will:
+1. Copy the hooks, rules, skills and agents listed in [What gets installed](#what-gets-installed) into `~/.claude`
+2. Keep every file of yours that differs from the package and tell you which (`--force` overwrites it and leaves a backup)
+3. Wire the hooks into `settings.json` after saving `settings.json.bak-<time>`; a wiring that is already there is not added twice
+
+From source:
+
+```bash
 git clone https://github.com/mysoul7306/lapbar && cd lapbar
-pipx install .                      # or: pip install .
+pipx install .                # or: pip install .
 ```
 
-Then:
+After that:
+
+| Command | What you get |
+|---|---|
+| `lapbar report --since <install date>` | your own numbers, from your own transcripts ([what it measures](#what-lapbar-report-measures)) |
+| `lapbar session` | one session: hook injection, rules loaded, subagent models, tokens |
+| `lapbar doctor` | every asset in place and wired, each hook's self-test, each guard probed with a sample input |
+
+## How It Works
 
 ```
-lapbar install --dry-run            # what would be installed, nothing written
-lapbar install                      # hooks + rules + skills + agent into ~/.claude, settings.json wired (backup kept)
-lapbar doctor                       # everything in place, hook self-tests pass
-lapbar report --since <install date> # your own numbers, from your own transcripts
-lapbar session                      # one session: hook injection, rules loaded, subagent models, tokens
+Agent / Task / Workflow call ──> subagent-model-guard ──> denied unless model and effort are literals
+git push (Bash)              ──> git-push-guard       ──> denied when it goes to a protected branch
+session start                ──> memory-lint-hook     ──> a note, only when the memory folder has a problem
+~/.claude/projects/*.jsonl   ──> lapbar report        ──> what the tier split was worth, at list price
 ```
-
-## Why
 
 The most expensive thing in Claude Code is the head model doing the legwork. Subagent work - scanning files, review lenses, collection - is just as good on a cheaper model, but an `Agent` / `Workflow` call that doesn't name a model inherits the head model. So hooks block that.
 
-- **model and effort must be literals** - `subagent-model-guard.py` denies an `Agent` / `Task` / `Workflow` call whose model or effort is missing, a variable or a ternary. `opus`, `sonnet` and `haiku` need no tag (which one to use is left to the calling session); the top tier (fable) passes only with an approval tag inside that same call. Effort `low` is denied for every model. Tags, settings and the constructs refused in Workflow scripts: [The model guard in detail](#the-model-guard-in-detail).
+- **model and effort must be literals** - `subagent-model-guard.py` denies an `Agent` / `Task` / `Workflow` call whose model or effort is missing, a variable or a ternary. `opus`, `sonnet` and `haiku` need no tag (which one to use is left to the calling session); the top tier (fable) passes only with an approval tag inside that same call. Effort `low` is denied for every model.
 - **lane loop** - `/lane` (the head only decodes, decomposes and synthesizes; read is opus high, collect is sonnet medium, refute is opus xhigh) and `/review-lane` (3 lenses → 2 refuters, agent cap 10) turn that split into a procedure.
-- **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master / dev, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human. Other integration branches are added by env: [The push guard in detail](#the-push-guard-in-detail).
+- **protected-branch push block** - `git-push-guard.py` denies pushes to develop / main / master / dev, resolving refspec and upstream to decide, and failing closed when it can't. Merges by the AI, pushes by a human. Other integration branches are added by env.
 - **memory hygiene** - `memory-lint-hook.py` checks the memory directory at session start for broken links, public IPs, secrets, router size, and files that are misplaced or that no index points to.
 
-The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (eval, config injection, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 423, model 149), and the model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0); an AST-parser rewrite is the next milestone. What that means for `Workflow` scripts is listed in [What a Workflow script may not contain](#what-a-workflow-script-may-not-contain).
-
-## What `lapbar report` measures
-
-`lapbar report` reads the transcripts (jsonl) under `~/.claude/projects/`, collects per-request model and tokens (input, output, cache read / write) and prices them at list price. The saving it shows is a **counterfactual: the same subagent requests, same tokens, re-priced at the head model's rate**. It needs no before / after setup, so numbers show up on day one.
-
-```
-lapbar report                          # whole history
-lapbar report --since <install date>   # since you turned the hooks on
-lapbar report --head claude-opus-5-5   # if the inferred head model is not yours
-lapbar report --json                   # the same report as JSON
-```
-
-What it does and does not say:
-
-- The saving is the price gap between your head model and the models your subagents ran on. A fable head with opus subagents is a 2.5x gap on input and output and 1.25x on cache reads. An opus head with opus subagents is a gap of zero. A sonnet head with opus subagents comes out negative (the report then says `cost $X more`).
-- It does not claim you would have made the same calls without the harness. Each subagent starts its own context, so "everything on the head model, inline" would use fewer tokens than this counterfactual. Read it as what the tier split is worth, not as a savings guarantee.
-- Rates are public list price (`src/lapbar/prices.json`, 7 models, dated) × tokens, so they are an **estimate**, not an invoice. Models missing from the table count as $0 on both sides. Cache writes at 1-hour TTL are priced at input × 2 (an estimate). Override with `--prices`.
-- Each requestId is counted once (one response leaves a record per content block; the record with the largest output is kept). `<synthetic>` is excluded. Head vs subagent is classified by file path (`<session>.jsonl` vs `subagents/`), which assumes the post-2026-10 transcript layout.
-- Give the head model with `--head`, or it is inferred as the costliest model on the head side (shown as `inferred` in the output).
-
-### One data point: the author's
-
-Head model fable, subagents 97% opus, heavy Workflow use, the 10 days after turning the hooks on (2026-10-13 to 2026-10-22, one run of `lapbar report --since 2026-10-13 --until 2026-10-22`):
-
-| Metric | Value |
-|---|---|
-| Requests | 17,432 (head 6,852, subagent 10,580, of which workflow 8,031) |
-| Actual cost (list-price estimate) | $3,100.75 |
-| Same subagent requests at the head rate | $4,299.48 |
-| **Saving** | **$1,198.73** - 27.9% of the counterfactual |
-
-Head-side cost ($1,930) is the same on both sides, so the subagent share alone went from $2,369 to $1,171 (× 0.49). 94% of subagent tokens were cache reads, where the fable / opus gap is only 1.25x; that is why it is not 2.5x cheaper.
+The model guard is **regex-based** and the push guard reads a command with a small shell reader of its own. Both are a safety net against the AI accidentally pushing or forgetting a model, not a sandbox against deliberate evasion (config injection, words that only exist at run time, shell tricks). Known evasion shapes are closed one by one as self-test cases (push 521, model 149). The model guard's JS reader is checked against a real parser by a differential fuzz (`tools/fuzz/`, 0 bypasses in 20,000 scripts on this version, 60,000 on 0.2.0), and an AST-parser rewrite is the next milestone. The two guards are described in full in the folded sections below.
 
 ## What gets installed
 
 | Kind | File | What it does |
 |---|---|---|
 | hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | forces model and effort literals, denies effort `low`, the top tier needs a tag. `--self-test` 149 cases |
-| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 423 cases |
-| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory (links, index listing, public IPs, secrets, size) and notifies only on problems, most urgent first, once per session. Knows the flat layout and type folders (`feedback/`, `reference/`, an optional `router/`). A check that could not run is reported as `[check failed]`, entries it could not read as `SKIPPED`. Known limit: in English text a key word such as `token:` followed by a word of 6 or more letters is reported as `SECRET?` - drop the colon to avoid it |
+| hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | denies develop / main / master / dev push plus names added by env, fail-closed. `--self-test` 521 cases |
+| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | checks the memory directory (links, index listing, public IPs, secrets, size) and notifies only on problems, most urgent first, once per session. Knows the flat layout and type folders (`feedback/`, `reference/`, an optional `router/`). A check that could not run is reported as `[check failed]`, entries it could not read as `SKIPPED` |
 | hook | `hooks/git-readonly-guard.py` (agent-scoped PreToolUse: Bash, not wired into `settings.json`) | allowlist for read-only git inside the `scout-git` agent: pipes, redirects, write subcommands and unknown options are denied, `--no-ext-diff` is forced. `--self-test` 76 cases |
 | rule | `rules/zsh-pitfalls.md` | silent-failure traps in the Bash tool's zsh (incident-based) |
 | rule | `rules/security.md` | output hygiene - keep values from leaking when you read config, env, wrappers |
@@ -95,21 +84,18 @@ Head-side cost ($1,930) is the same on both sides, so the subagent share alone w
 
 `lapbar session` reads one session transcript (the current one when run inside Claude Code, else `--latest` or a path) and prints, in under 40 lines, how many characters each hook injected (head session only; subagent transcripts are not scanned for hooks yet), which instruction files were loaded and how big they are, which subagent types ran on which model and effort, and the token usage on both sides. Use it before cleaning up memory or trimming rules.
 
-## Using it (short)
-
-Assumes a Claude Code where the `Agent` tool has an `effort` parameter and the `Workflow` tool exists (latest as of 2026-10). Without those, use only the model guard and skip `/lane` and `/review-lane`.
-
-1. `lapbar install` → restart Claude Code
-2. When you call a subagent, name the model and effort (fable also needs a tag and `low` is denied, see below). If you don't, the hook blocks it and shows why.
-3. Review with `/review-lane`, long tasks with `/lane`.
-4. Occasionally look at the numbers with `lapbar report` ([what it measures](#what-lapbar-report-measures)), and at one session with `lapbar session`.
-5. For "was this ever here before?" questions during planning, hand the question to the `scout-git` agent; its git is read-only.
-
-What the guard checks, the tags, and the optional `settings.json` `env` keys (effort cap, owner name) are in [The model guard in detail](#the-model-guard-in-detail).
-
 Hook messages are English. The rule files and the `/lane`, `/review-lane` procedures are in Korean (the working language of the person who uses this harness). Copy and edit them as you like - that is why `install` never overwrites.
 
-## The model guard in detail
+## Using it
+
+1. `lapbar install` → restart Claude Code
+2. When you call a subagent, name the model and effort (fable also needs a tag and `low` is denied). If you don't, the hook blocks it and shows why.
+3. Review with `/review-lane`, long tasks with `/lane`.
+4. Occasionally look at the numbers with `lapbar report`, and at one session with `lapbar session`.
+5. For "was this ever here before?" questions during planning, hand the question to the `scout-git` agent; its git is read-only.
+
+<details>
+<summary><strong>The model guard in detail</strong></summary>
 
 `subagent-model-guard.py` runs before every `Agent`, `Task` and `Workflow` call. It reads the call statically (the `Agent` input, or the text of the Workflow script) and either lets it through or denies it with a reason that names what to change. It never edits the call.
 
@@ -146,7 +132,7 @@ haiku needs no tag. It fits work the parent verifies mechanically - test-result 
 
 If you set the owner name, replace `owner-approved` with the same name in the installed rules and procedures too (`rules/subagent-review.md`, `commands/lane.md`, `commands/review-lane.md`, `scripts/lane-workflow.js`; `grep -rl owner-approved ~/.claude` finds them all). Otherwise the rules tell the model to write a tag the hook no longer accepts.
 
-```
+```json
 "env": {
   "SUBAGENT_EFFORT_CAP": "xhigh",
   "SUBAGENT_GUARD_OWNER": "alice"
@@ -172,13 +158,16 @@ Division after an identifier, a number, `]` or a non-header `)` is read as divis
 
 `python3 ~/.claude/hooks/subagent-model-guard.py --self-test` runs 149 regression cases and prints the env values it found. `lapbar doctor` runs that self-test and three probes (missing model, valid call, effort low) against the installed copy. The hidden-call shapes found so far are listed in `CHANGELOG.md`.
 
-Upgrading from 0.2.0: run `lapbar install --force` so the hook, `scripts/lane-workflow.js`, `commands/lane.md` and `rules/subagent-review.md` move together. A plain `lapbar install` keeps every file that differs from the package (the 0.2.0 hook stays and `lapbar doctor` fails the new probe), and `--only hooks --force` updates the hook alone, after which the 0.2.0 collect lane (`effort: 'low'`) is denied. Re-apply any owner-name edits from the backup, then grep your own saved workflows for `effort: 'low'`.
+</details>
 
-## The push guard in detail
+<details>
+<summary><strong>The push guard in detail</strong></summary>
 
 `git-push-guard.py` denies a push that goes to `develop`, `main`, `master` or `dev`. The whole destination name is compared, so `feat/dev-tools`, a remote named `dev` and a redirect to `/dev/null` pass.
 
-**More protected names** go in the `env` block of `settings.json` (the hook reads its own environment, not variables typed in front of a command):
+### More protected names
+
+They go in the `env` block of `settings.json` (the hook reads its own environment, not variables typed in front of a command):
 
 | Key | Value | Meaning |
 |---|---|---|
@@ -187,15 +176,91 @@ Upgrading from 0.2.0: run `lapbar install --force` so the hook, `scripts/lane-wo
 
 Both are empty by default and only add names - the four built-in ones cannot be removed. Entries may be written as `refs/heads/staging` or `heads/staging`, and a prefix may end in one `*` (`release_*` means `release_`). An entry that cannot be a branch name (a blank, `*`, `?`, `[`, `~`, `^`, `:` or a backslash left in it) would protect nothing without a word, so it blocks every git push until it is fixed; the message names the variable and the entry. Other git commands are not affected.
 
-**How a command is read.** The guard reads a command the way a shell does. Comments, redirects (`git push origin 2>&1`), group ends (`(cd repo && git push origin develop)`, `{ git push origin }`) and background marks (`develop&`, `&!`) are not part of a branch name, and a symbol inside quotes is only a letter. Quoted words (`"git" push`), global options whose value contains a blank (`git -C "/a b" push`), `heads/develop` and shortened long options (`--mirr`, `--recurse-sub check`) are judged by where the push really goes. Pattern refspecs (`refs/heads/*`) and a matching push (`:`) are always denied.
+### How a command is read
+
+The guard reads a command the way a shell does. Comments, redirects (`git push origin 2>&1`), group ends (`(cd repo && git push origin develop)`, `{ git push origin }`) and background marks (`develop&`, `&!`) are not part of a branch name, and a symbol inside quotes is only a letter. Quoted words (`"git" push`), global options whose value contains a blank (`git -C "/a b" push`), `heads/develop` and shortened long options (`--mirr`, `--recurse-sub check`) are judged by where the push really goes. Pattern refspecs (`refs/heads/*`) and a matching push (`:`) are always denied.
 
 **Expansions are denied.** A push whose remote, options or refspec contain a shell expansion (`$BRANCH`, `$(...)`, backticks, `<(...)`, `{a,b}`) is denied, even on a feature branch, because the guard cannot know what git will receive. Write the branch name out, or use `git push -u origin HEAD`. One exception: a refspec that is exactly `$(git branch --show-current)`, `$(git rev-parse --abbrev-ref HEAD)` or `$(git symbolic-ref --short HEAD)`, quoted or not, is read as the current branch.
 
-**Heredocs.** A heredoc body is checked line by line, because it may be fed to a shell. An apostrophe in a commit message or a note does not block the command, but a script line such as `git push origin "$BRANCH"` does: write such files with the editor tool instead.
+**Quoted text.** A push inside a one-line quoted text (`bash -c 'git push origin feat/x'`, `eval '...'`, an ssh string, an array) is denied whatever its target: move it out into a top-level command. A quoted text of several lines is read as a script of its own, quotes and comments included, and each push in it is judged by where it goes. A push there has to name its destination: one that depends on the current branch (`git push`, `HEAD`) is denied, because the script may run somewhere else. The same holds for the words that `eval` and `ssh` join into a command.
 
-**What it does not see.** A push whose words only exist at run time (`xargs git push`, `$GIT push`), a folder or branch that changes inside the same command (`cd other-repo && git push`, `git checkout develop && git push origin HEAD` are judged by the folder and branch from before the command), and `push.default=upstream`, which can send a named feature branch to a protected upstream.
+**Heredocs.** A heredoc body is read the same way, as a script of its own, because it may be fed to a shell. An apostrophe in a commit message or a note does not block the command by itself; a body that cannot be read as a script is checked line by line, and a line there that still shows a push is denied. A script line such as `git push origin "$BRANCH"` is denied as an expansion: write such files with the editor tool instead.
 
-`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 423 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
+**Settings in front of git.** `--config-env`, `-c alias.*`, `-c include.*` and a variable that can change which repository, config or git program a push uses (`GIT_CONFIG*`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_EXEC_PATH`, `HOME`, `XDG_CONFIG_HOME`) block every git command they stand in, because an alias or a config from somewhere else can turn any subcommand into a push. Any other `GIT_*` variable (`GIT_EDITOR`, `GIT_PAGER`) blocks only a command with the word push in it.
+
+**Where shells disagree.** A `#` glued to a symbol is a comment in one place and part of a pattern in another (`[[ x =~ (^|#) ]]`, zsh `(a)#b`), so such a command is read both ways and denied when either reading shows a protected push. A `$'...'` text with an escape in it counts as an expansion.
+
+**What it does not see.** A push whose words only exist at run time (`xargs git push`, `$GIT push`, `bash -c "git $SUB"`), a folder or branch that changes inside the same command (`cd other-repo && git push`, `git checkout develop && git push origin HEAD` are judged by the folder and branch from before the command), a heredoc fed to a shell somewhere else (judged by the local folder and branch), a git program called by another name (`git-push`), and `push.default=upstream`, which can send a named feature branch to a protected upstream. `git config --get alias.x` is denied like a definition of an alias.
+
+### Checking it
+
+`python3 ~/.claude/hooks/git-push-guard.py --self-test` runs 521 regression cases in a temporary repository. `lapbar doctor` runs it and four probes (protected push, feature push, push to `dev`, a feature branch with `dev` in its name).
+
+</details>
+
+## Upgrading
+
+Run `lapbar install --force` after every upgrade, so hooks, rules, procedures and scripts move together. A plain `lapbar install` keeps every file that differs from the package, and `lapbar doctor` then fails the new probes. Overwritten files are backed up, so re-apply your own edits (an owner name, for example) from the backup.
+
+**From 0.3.0 to 0.4.0**
+
+- `dev` is a protected branch now. A push of a branch called `dev` from Claude is denied.
+- A push written as `git push origin $BRANCH` is denied, also on a feature branch: write the name out or use `HEAD`.
+- A memory with no router and no type folders that keeps `feedback_*.md` or `reference_*.md` at its root gets `STRAY` and exit code 1: move those files into `feedback/` and `reference/` and update their links in `MEMORY.md`.
+
+**From 0.2.0**
+
+- `--only hooks --force` updates the hook alone, after which the 0.2.0 collect lane (`effort: 'low'`) is denied; update `scripts/lane-workflow.js`, `commands/lane.md` and `rules/subagent-review.md` with it.
+- Grep your own saved workflows for `effort: 'low'`.
+
+## What `lapbar report` measures
+
+`lapbar report` reads the transcripts (jsonl) under `~/.claude/projects/`, collects per-request model and tokens (input, output, cache read / write) and prices them at list price. The saving it shows is a **counterfactual: the same subagent requests, same tokens, re-priced at the head model's rate**. It needs no before / after setup, so numbers show up on day one.
+
+```bash
+lapbar report                          # whole history
+lapbar report --since <install date>   # since you turned the hooks on
+lapbar report --head claude-opus-5-5   # if the inferred head model is not yours
+lapbar report --json                   # the same report as JSON
+```
+
+What it does and does not say:
+
+- The saving is the price gap between your head model and the models your subagents ran on. A fable head with opus subagents is a 2.5x gap on input and output and 1.25x on cache reads. An opus head with opus subagents is a gap of zero. A sonnet head with opus subagents comes out negative (the report then says `cost $X more`).
+- It does not claim you would have made the same calls without the harness. Each subagent starts its own context, so "everything on the head model, inline" would use fewer tokens than this counterfactual. Read it as what the tier split is worth, not as a savings guarantee.
+- Rates are public list price (`src/lapbar/prices.json`, 7 models, dated) × tokens, so they are an **estimate**, not an invoice. Models missing from the table count as $0 on both sides. Cache writes at 1-hour TTL are priced at input × 2 (an estimate). Override with `--prices`.
+- Each requestId is counted once (one response leaves a record per content block; the record with the largest output is kept). `<synthetic>` is excluded. Head vs subagent is classified by file path (`<session>.jsonl` vs `subagents/`), which assumes the post-2026-10 transcript layout.
+- Give the head model with `--head`, or it is inferred as the costliest model on the head side (shown as `inferred` in the output).
+
+### One data point: the author's
+
+Head model fable, subagents 97% opus, heavy Workflow use, the 10 days after turning the hooks on (2026-10-13 to 2026-10-22, one run of `lapbar report --since 2026-10-13 --until 2026-10-22`):
+
+| Metric | Value |
+|---|---|
+| Requests | 17,432 (head 6,852, subagent 10,580, of which workflow 8,031) |
+| Actual cost (list-price estimate) | $3,100.75 |
+| Same subagent requests at the head rate | $4,299.48 |
+| **Saving** | **$1,198.73** - 27.9% of the counterfactual |
+
+Head-side cost ($1,930) is the same on both sides, so the subagent share alone went from $2,369 to $1,171 (× 0.49). 94% of subagent tokens were cache reads, where the fable / opus gap is only 1.25x; that is why it is not 2.5x cheaper.
+
+<details>
+<summary><strong>Troubleshooting</strong></summary>
+
+| Problem | Solution |
+|---------|----------|
+| A subagent call is denied | The message names what is missing. Write `model` and `effort` as string literals in that call (`model: 'opus'`, `effort: 'high'`); `low` is denied, fable needs a tag |
+| A push of a feature branch is denied with `a shell symbol` | The remote, an option or the refspec holds an expansion (`$BRANCH`, `$(...)`). Write the branch name out, or use `git push -u origin HEAD` |
+| A command is denied with `a git push inside quotes` | The push is inside `bash -c`, `eval`, an ssh string or another quoted text (in a text of several lines, a push that does not name its branch): run it as a top-level command. If it is a commit message that mentions a push, pass the message with `git commit -F <file>` |
+| A git command with no push in it is denied with `git config injection` | A variable in front of it can change which repository or config git uses (`GIT_DIR`, `GIT_CONFIG_*`, `HOME` ...). Use `git -C <folder>` or a config file instead |
+| Every `git push` is denied and the message names `PUSH_GUARD_EXTRA_BRANCHES` or `PUSH_GUARD_EXTRA_PREFIXES` | An entry of that variable cannot be a branch name. Fix it in the `env` block of `settings.json` |
+| `lapbar doctor` fails a probe after an upgrade | A plain `lapbar install` kept the older hook. Run `lapbar install --force` |
+| `SECRET?` on an English sentence at session start | A key word such as `token:` followed by a word of 6 or more letters looks like a lowercase secret. Drop the colon or reorder the words |
+| `[check failed]` at session start | The memory check could not run (a missing script, a broken `memory-lint.json`, a crash); the line says which. `python3 ~/.claude/scripts/memory-lint.py <memory dir>` shows the full output |
+| `STRAY` after upgrading to 0.4.0 | A `feedback_` or `reference_` file sits outside its type folder. Move it into `feedback/` or `reference/` and update its link in `MEMORY.md` |
+
+</details>
 
 ## What was removed from the public release
 
@@ -203,7 +268,7 @@ The rules, lane procedures and the `review-readonly` agent in this repo were ext
 
 ## Development
 
-```
+```bash
 git clone https://github.com/mysoul7306/lapbar && cd lapbar
 python3 -m unittest discover -s tests
 PYTHONPATH=src python3 -m lapbar.cli --help
@@ -213,11 +278,11 @@ Zero dependencies (Python 3.11+ standard library only).
 
 ## License
 
-**MIT** - use, modify, share and sell it freely; keep the copyright notice. Full text in `LICENSE`.
+[MIT](https://github.com/mysoul7306/lapbar/blob/main/LICENSE) - use, modify, share and sell it freely; keep the copyright notice.
 
 **Why it is public** - using an expensive model for thinking and cheap models for the legwork is just sensible spending, and a sensible habit should be something anyone can pick up without asking. So it is public, under MIT.
 
 ## Credits
 
 - Author and copyright: **rok_root** (license: MIT)
-- Co-author: **Claude** (Anthropic) - the hooks, rules and this tool were built together in Claude Code sessions; commits carry a `Co-Authored-By: Claude` trailer.
+- Co-author: **Claude** (Anthropic) - the hooks, rules and this tool were built together in Claude Code sessions.
