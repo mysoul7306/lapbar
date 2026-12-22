@@ -1,16 +1,37 @@
 <div align="center">
-  <h1>lapbar 🎢</h1>
-  <p>An expensive model for thinking, cheap models for the legwork.</p>
 
-[English](https://github.com/mysoul7306/lapbar/blob/main/README.md) | [한국어](https://github.com/mysoul7306/lapbar/blob/main/README.ko.md)
+<a href="https://github.com/mysoul7306/lapbar"><img src="https://raw.githubusercontent.com/mysoul7306/lapbar/main/docs/assets/logo.svg" alt="lapbar logo: a lap bar over a roller coaster track" width="112"></a>
+
+# lapbar
+
+**An expensive model for thinking, cheap models for the legwork.**
+
+A Claude Code harness enforced by hooks, plus a report that shows what the split is worth.<br />
+Named after the lap bar on a roller coaster: it keeps you in your seat, it is not a cage.
+
+[![PyPI](https://img.shields.io/pypi/v/lapbar?style=flat-square&color=419BFF)](https://pypi.org/project/lapbar/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://github.com/mysoul7306/lapbar/blob/main/pyproject.toml)
+[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-2EA44F?style=flat-square)](https://github.com/mysoul7306/lapbar/blob/main/pyproject.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/mysoul7306/lapbar/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/mysoul7306/lapbar/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-F4C430?style=flat-square)](https://github.com/mysoul7306/lapbar/blob/main/LICENSE)
+
+<sub>**English** · [한국어](https://github.com/mysoul7306/lapbar/blob/main/README.ko.md)</sub>
+
+[Quick Start](#quick-start) • [How It Works](#how-it-works) • [What gets installed](#what-gets-installed) • [Using it](#using-it) • [Upgrading](#upgrading) • [The report](#what-lapbar-report-measures) • [License](#license)
+
+<img src="https://raw.githubusercontent.com/mysoul7306/lapbar/main/docs/assets/hero.svg" alt="An Agent call that names no model is denied by subagent-model-guard and allowed once model and effort are written out. git push origin main is denied by git-push-guard, a push of a feature branch is allowed. lapbar report, the author's ten days at list price: actual $3,100.75, $4,299.48 at the head model's rate, saved $1,198.73 (27.9%)." width="880">
+
+<sub>What the hooks answer and three lines of the report, both shortened. The numbers are <a href="#one-data-point-the-authors">the author's ten days</a> at list price, not a promise.</sub>
 
 </div>
 
-A Claude Code harness enforced by hooks, plus a report that shows what the split is worth.
 `lapbar install` drops a small set of hooks, rules, skills and agents into `~/.claude`;
 `lapbar report` reads your own transcripts and shows how much cheaper your subagents were than the same requests at the head model's rate.
 
-Named after the lap bar on a roller coaster: it keeps you in your seat, it is not a cage.
+- 🧠 **A subagent call has to name its model and effort.** A call that names none inherits the head model, so a hook denies it and says what to write. 149 self-test cases.
+- 🚧 **A push to a protected branch is denied.** develop / main / master / dev, plus the names you add. Merges by the AI, pushes by a human. 569 self-test cases.
+- 📊 **Your own numbers, from day one.** `lapbar report` re-prices your subagent requests at the head model's rate, at list price (an estimate, not an invoice). [The author's ten days](#one-data-point-the-authors), with a fable head and mostly opus subagents: $3,100.75 in total instead of $4,299.48, 27.9% less.
+- 🪶 **Zero dependencies.** Python 3.11+ standard library only. `install` keeps any file of yours that differs; only `--force` overwrites it, and it leaves a backup.
 
 ## Quick Start
 
@@ -240,7 +261,7 @@ Head model fable, subagents 97% opus, heavy Workflow use, the 10 days after turn
 |---|---|
 | Requests | 17,432 (head 6,852, subagent 10,580, of which workflow 8,031) |
 | Actual cost (list-price estimate) | $3,100.75 |
-| Same subagent requests at the head rate | $4,299.48 |
+| Total with the same subagent requests at the head rate | $4,299.48 |
 | **Saving** | **$1,198.73** - 27.9% of the counterfactual |
 
 Head-side cost ($1,930) is the same on both sides, so the subagent share alone went from $2,369 to $1,171 (× 0.49). 94% of subagent tokens were cache reads, where the fable / opus gap is only 1.25x; that is why it is not 2.5x cheaper.
