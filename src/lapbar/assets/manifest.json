@@ -9,7 +9,9 @@
     {"src": "hooks/git-push-guard.py", "dst": "hooks/git-push-guard.py", "keep": true, "event": "PreToolUse", "matcher": "Bash", "selftest": true,
      "probes": [
        {"name": "push to protected branch is denied", "input": {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}}, "expect": "deny"},
-       {"name": "feature branch push passes", "input": {"tool_name": "Bash", "tool_input": {"command": "git push origin feat/probe"}}, "expect": "allow"}
+       {"name": "feature branch push passes", "input": {"tool_name": "Bash", "tool_input": {"command": "git push origin feat/probe"}}, "expect": "allow"},
+       {"name": "push to dev is denied", "input": {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD:dev"}}, "expect": "deny"},
+       {"name": "feature branch with dev in its name passes", "input": {"tool_name": "Bash", "tool_input": {"command": "git push origin feat/dev-tools"}}, "expect": "allow"}
      ]},
     {"src": "hooks/memory-lint-hook.py", "dst": "hooks/memory-lint-hook.py", "keep": true, "event": "SessionStart", "matcher": null, "selftest": false},
     {"src": "hooks/git-readonly-guard.py", "dst": "hooks/git-readonly-guard.py", "keep": true, "event": null, "matcher": null, "selftest": true,
