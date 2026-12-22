@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -249,6 +250,8 @@ class Reader:
                 if redirect:
                     self._redirect_target(where, redirect, word, words, heredocs)
                 else:
+                    if word.source == "}" and sum(1 for before in words if before.source == "}") >= MAX_CLOSERS:
+                        raise ValueError("too many closing braces")
                     if word.source == "}":   # ends the command in zsh, is an argument in bash: read as both
                         self.commands.append((where, tuple(words)))
                     if all(before.source in BEFORE_A_COMMAND for before in words) or words[-1].source == "in":
@@ -453,7 +456,8 @@ def _wild_escapes(command):
         levels.append(_ansi(levels[-1], cut=False))
     for level in levels:
         most = 0
-        for text in {level, level.replace("\\\n", ""), level.replace("'\"'\"'", "'").replace("'\\''", "'")}:
+        collapse = lambda base: base.replace("'\"'\"'", "'").replace("'\\''", "'")   # with and without line continuations, each also with a quote inside single quotes collapsed ('a'\''b', 'a'"'"'b')
+        for text in {form for base in (level, level.replace("\\\n", "")) for form in (base, collapse(base))}:
             spots = set()
             for opener in re.finditer(r"\$'", text):
                 closed = ANSI_QUOTED.match(text, opener.start())
@@ -546,7 +550,7 @@ def _takes_value(token, following):
 def _probe(text):
     """The letters a shell would see, for a quick 'is it there at all' test: quotes and backslashes resolved, braces and $IFS as blanks,
     and $'...' escapes resolved at every level of wrapping (the levels follow each other in the result)."""
-    levels = [text]
+    levels = [text.replace("\\\n", "")]
     while "$'" in levels[-1] and len(levels) <= MAX_QUOTING_DEPTH + 1:
         levels.append(_ansi(levels[-1], cut=False))
     levels = [level.replace("\0", " ") for level in levels] + [re.sub("\0[^']*", "", level) for level in levels if "\0" in level]   # a NUL: zsh ends the word there, bash ends the $'...' there and goes on behind the quote
@@ -655,6 +659,8 @@ def _hidden_reason(text):
 
 MAX_QUOTING_DEPTH = 3
 MAX_BODY_DEPTH = 40   # heredoc bodies nested deeper than this are read line by line
+MAX_CLOSERS = 8   # a command with more `}` words than this is not read (each one is a second reading of the command)
+TIME_BUDGET = 10   # seconds; a command that takes longer to judge is refused - a hook that runs out of time lets the command through
 REJOINERS = ("eval", "ssh")   # these join their arguments with blanks and hand the result to a shell
 
 
@@ -822,6 +828,14 @@ def judge_push(push, cwd, segment, resolve=True):
     return None
 
 
+class OverTime(Exception):
+    """Raised by the timer in main()."""
+
+
+def _over_time(signum, frame):
+    raise OverTime()
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
@@ -831,10 +845,19 @@ def main():
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""
     cwd = payload.get("cwd") or os.getcwd()
+    timed = hasattr(signal, "setitimer")
     try:
+        if timed:
+            signal.signal(signal.SIGALRM, _over_time)
+            signal.setitimer(signal.ITIMER_REAL, TIME_BUDGET, 1)
         reason = judge(command, cwd)
+    except OverTime:
+        reason = "Blocked: this command took more than %d seconds to judge for git push. Shorten it, or run the git part as a command of its own." % TIME_BUDGET
     except Exception as e:  # fail-closed
         reason = "Blocked to be safe: git push guard internal error (%s)." % e.__class__.__name__
+    finally:
+        if timed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     if reason:
         deny(reason)
     return 0
@@ -1060,6 +1083,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "$'gi\\x{74}' $'pus\\x{68}' origin develop", "$'gi\\0x't $'pus\\0x'h origin develop", "$'gi\\x00x't $'pus\\000x'h origin develop", "$'git\\C-@' push origin develop", "$'git\\M-\\C-@' push origin develop", "$'git\\C-@x' $'push\\C-@x' origin develop", "eval $'gi\\\nt' push origin develop", "eval $'gi\\\nt' $'pus\\\nh' origin develop",
                     "$'gi\\x{174}' $'pus\\x{168}' origin develop", "$'gi\\x{74' $'pus\\x{68' origin develop", "$'gi\\0\\'x't $'pus\\0\\'x'h origin develop", "echo 'a$' $'gi\\x{174}' $'pus\\x{168}' origin develop", "eval $'gi\\x{f74} pus\\x{f68} origin develop'", "git push origin $'develo\\x{170}'",
                     "eval $'gi\\x{174} $\\'pus\\\\x{168}\\' origin develop'", "eval $'$\\'gi\\\\x{174}\\' pus\\x{168} origin develop'", "$\\\n'gi\\x{174}' $\\\n'pus\\x{168}' origin develop", "$\\\n'git' push origin develop", "x=$\\\n(git push origin develop)", "git push origin $\\\n'develop'",
+                    "eval '$\\\n'\\''gi\\x{174}'\\'' $\\\n'\\''pus\\x{168}'\\'' origin develop'", "eval '$\\\n'\"'\"'gi\\x{174}'\"'\"' $\\\n'\"'\"'pus\\x{168}'\"'\"' origin develop'", "echo a" + " }" * 40 + "; git push origin develop", "git push origin develop" + " }" * 40,
                     "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
                     "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop", "$'gi\\x{74}' push origin develop", "git $'pus\\x{68}' origin develop", "timeout 5 $'gi\\x{74}' push origin develop",
                     "[[ x =~ (^|#) ]] && foo ( #b) && git push origin develop", "cat <<'EOF'\nit's\n[[ x =~ (^|#) ]] && git push origin develop\nEOF",
@@ -1072,7 +1096,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
                     "printf $'\\x1b[0m'", "grep -c $'\\u00b7|\\u2014' README.md", "while IFS= read -r -d $'\\0' f; do echo $f; done", "sed $'s/\\x1b\\\\[[0-9;]*m//g' out.log",
                     "git log --oneline | sed $'s/\\x1b\\\\[[0-9;]*m//g'", "git status; printf $'\\033[1mok\\033[0m\\n'", "grep -c $'\\u00b7|\\u2014|\\u2013' README.md", "tr $'\\0' $'\\012' < list", "git push origin feat/x; printf $'\\x1b[0m'",
-                    "echo $\\\n'done'", "git push origin $\\\n'feat/x'", "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
+                    "echo $\\\n'done'", "git push origin $\\\n'feat/x'", "echo a" + " }" * 40, "git status" + " }" * 40, "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
     case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
