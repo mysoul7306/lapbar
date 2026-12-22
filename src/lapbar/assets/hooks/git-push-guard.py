@@ -87,6 +87,7 @@ BRACE_EXPANSION = re.compile(r"\{.*(?:,|\.\.).*\}")
 LINE_END = re.compile(r"(?<!\\)\n|\Z")
 LOOSE_PUSH = re.compile(r"(?<![\w.-])git\b(?:\s+(?:[-$`{]|\d*[<>]|&>)\S*(?:\s+\S+)*?)?\s+push(?![\w./-])")   # a net for a line that cannot be trusted: git, an option, an expansion or a redirect, anything, push
 ANSI_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
+EXOTIC_ANSI = re.compile(r"\$'(?:[^'\\]|\\.)*?\\[xuUc0-7]", re.DOTALL)   # $'...' with a hex, octal, unicode or control escape: shells do not decode every form alike
 ANSI_NAMED = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}
 CLOBBER = ">!"   # `>! x` redirects to x in zsh, but in bash it writes a file named ! and x stays an argument - ambiguous, so deny
 # The only substitutions that are understood, as a whole refspec: they name the current branch.
@@ -415,12 +416,17 @@ def _ansi(text, cut=True):
     return value.split("\0")[0] if cut else value   # a shell ends the value at a NUL
 
 
+def _pushes(commands):
+    """How many of these commands read as a git push."""
+    return sum(1 for _, words in commands for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i))
+
+
 def read_script(text, in_heredoc=False, live_comments=False, depth=0):
     """Reads a text as a shell script. A heredoc body is a script of its own (it may be fed to a shell), at any depth.
     A text that cannot be read whole (an apostrophe in a note) keeps the commands read before that point and is read line by line."""
     if depth > MAX_BODY_DEPTH:
         return _read_lines(text)
-    commands, unread, bodies = [], [], []
+    commands, unread, bodies, readings = [], [], [], []
     for eager in (True, False) if "#" in text else (True,):   # shells may disagree about a `#`: both readings are judged
         whole = Reader(text, in_heredoc=in_heredoc, live_comments=live_comments, eager_comments=eager)
         try:
@@ -429,11 +435,15 @@ def read_script(text, in_heredoc=False, live_comments=False, depth=0):
             lines = _read_lines(text)
             commands, unread = commands + lines.commands, unread + lines.unread
         commands = commands + whole.commands
+        readings.append(whole.commands)
         bodies += [body for body in whole.bodies if body not in bodies]
     for body, expanding in bodies:
         inner = read_script(body, in_heredoc=True, live_comments=expanding, depth=depth + 1)
         commands, unread = commands + inner.commands, unread + inner.unread
-    return Reading(list(dict.fromkeys(commands)), unread)
+    commands = list(dict.fromkeys(commands))
+    if len(readings) == 2 and readings[0] != readings[1] and len(LOOSE_PUSH.findall(_probe(text))) > _pushes(commands):
+        unread.append(text)   # the two readings differ and the text shows a push that neither of them read
+    return Reading(commands, unread)
 
 
 def _read_lines(text):
@@ -443,17 +453,17 @@ def _read_lines(text):
     while pos < len(text):
         end = LINE_END.search(text, pos).end()
         if "git" in _probe(text[pos:end]):
-            found, stop = [], end
+            found, stop, counts = [], end, []
             for eager in (True, False) if "#" in text[pos:end] else (True,):
                 line = Reader(text, pos, one_line=True, in_heredoc=True, live_comments=True, eager_comments=eager)
                 try:
                     line.read()
                     found, stop = found + line.commands, max(stop, line.pos + 1)
+                    counts.append(_pushes(line.commands))
                 except ValueError:
-                    pass
+                    counts.append(0)
             found, end = list(dict.fromkeys(found)), stop
-            shown = sum(1 for _, words in found for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i))
-            if len(LOOSE_PUSH.findall(_probe(text[pos:end]))) > shown:
+            if len(LOOSE_PUSH.findall(_probe(text[pos:end]))) > min(counts):
                 unread.append(text[pos:end])
             commands = commands + found
         pos = end
@@ -564,6 +574,8 @@ def judge(command, cwd):
     alias_reason = alias_push_reason(command, cwd)
     if alias_reason:
         return alias_reason
+    if EXOTIC_ANSI.search(command) and re.search(r"git|push", _probe(command)):
+        return "Blocked: a $'...' text with a hex, octal, unicode or control escape next to git or push cannot be judged. Write the words out."
     if "git" not in _probe(command):
         return None
     reading = read_script(command)
@@ -630,9 +642,6 @@ def _script_reason(text, cwd, depth):
 def _command_reason(where, words, cwd, depth=0, resolve=True):
     """A deny reason for one simple command, or None. `where` is what Reader found around it."""
     texts = [word.text for word in words]
-    head = next((word for word in words if word.text not in BEFORE_A_COMMAND and not ASSIGNMENT.fullmatch(word.text)), None)
-    if head and head.expands and "$'" in head.source and "\\" in head.source and "push" in _probe(" ".join(word.source for word in words)):
-        return _hidden_reason(" ".join(word.source for word in words))   # a command word built from $'...' escapes: the guard and the shell may decode it differently
     for idx, text in enumerate(texts):
         reason = _word_reason(text, cwd, depth)
         if reason:
@@ -987,7 +996,8 @@ def _reader_cases(case, on_develop, on_feature):
                     "git --attr-source HEAD push origin develop", "git subtree push --prefix=dist origin main", "git subtree -P dist push origin main", shifts,
                     "(( x = 1 << 2 ))\ngit push origin develop", 'bash -c "true\ngit push"', "ssh host git push", "eval git push", 'bash -c "git push origin \'$B\'\ntrue"',
                     "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
-                    "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop",
+                    "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop", "$'gi\\x{74}' push origin develop", "git $'pus\\x{68}' origin develop", "timeout 5 $'gi\\x{74}' push origin develop",
+                    "[[ x =~ (^|#) ]] && foo ( #b) && git push origin develop", "cat <<'EOF'\nit's\n[[ x =~ (^|#) ]] && git push origin develop\nEOF",
                     "[[ x =~ (a| #) ]] && git push origin develop", "ls (a)#b && git push origin develop",
                     "cat <<EOF\n# `git push origin develop && true\necho \"open`\nEOF", "cat <<'EOF'\nit's\ngit -c a=b $'pu\\x73h' origin \"develop\nEOF",
                     "bash <<'EOF'\nbash <<X\ngit -c \"x=a\nb\" push origin develop\nX\necho don't\nEOF",
@@ -995,7 +1005,7 @@ def _reader_cases(case, on_develop, on_feature):
         case("on feat/x: %r → deny" % command[:70], command, on_feature, True)
     for command in ("cat <<'EOF'\n# $(git push origin develop)\nEOF", "GIT_EDITOR=true git rebase --continue", "GIT_PAGER=cat git log", "git --no-pager stash push -m wip",
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
-                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
+                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
     case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
