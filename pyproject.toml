@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lapbar"
-version = "0.3.0"
+version = "0.4.0"
 description = "Claude Code harness installer and cost-savings report: force cheap hands under an expensive head"
 readme = "README.md"
 license = "MIT"
@@ -26,3 +26,17 @@ Homepage = "https://github.com/mysoul7306/lapbar"
 [tool.hatch.build.targets.wheel]
 packages = ["src/lapbar"]
 exclude = ["**/scrub_map*"]
+
+# An allowlist: without it the sdist takes every file .gitignore does not name
+# (IDE folders, scratch folders, lock files of the checkout it is built from).
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/tests",
+  "/tools",
+  "/README.md",
+  "/README.ko.md",
+  "/CHANGELOG.md",
+  "/LICENSE",
+]
+exclude = ["**/scrub_map*", "**/__pycache__"]

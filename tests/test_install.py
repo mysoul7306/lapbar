@@ -365,7 +365,7 @@ class MissingAssetTest(InstallTestCase):
         hooks = {a.dst: a for a in manifest if a.is_hook}
         expects = {dst: [p.expect for p in h.probes] for dst, h in hooks.items()}
         self.assertEqual(expects, {"hooks/subagent-model-guard.py": ["deny", "allow", "deny"],
-                                   "hooks/git-push-guard.py": ["deny", "allow"],
+                                   "hooks/git-push-guard.py": ["deny", "allow", "deny", "allow"],
                                    "hooks/git-readonly-guard.py": ["deny", "allow"],
                                    "hooks/memory-lint-hook.py": []})
         wired = {a.dst for a in manifest if a.is_wired_hook}
