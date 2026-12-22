@@ -213,7 +213,7 @@ class Reader:
         self.in_heredoc = in_heredoc   # an unquoted heredoc expands `$` before its reader sees the quotes around it
         self.live_comments = live_comments   # an expanding heredoc runs substitutions in every line, comment lines too
         self.eager_comments, self.tests = eager_comments, 0   # which of the two readings of `#` this is - read_script does both
-        self.commands, self.bodies = [], []
+        self.commands, self.bodies, self.shift = [], [], 0   # shift: characters taken out of the text while reading
 
     def read(self, where="", closer=""):
         """Reads to the end (one_line: of this line), or to the `)` closing this nesting. ValueError when a quote or parenthesis stays open."""
@@ -298,6 +298,7 @@ class Reader:
             elif ch == "(" and self.pos > start:
                 piece = self._nested("=(")
             elif ch in "$`":
+                self._join_dollar()
                 fixed = ANSI_QUOTED.match(self.text, self.pos)   # $'...' with no escape in it is a fixed text; with one it counts as an expansion
                 hidden = not (fixed and "\\" not in fixed.group(1))
                 piece = self._expansion()
@@ -349,7 +350,16 @@ class Reader:
             else:
                 text, expands = text + self._expansion(in_double=True), True
 
+    def _join_dollar(self):
+        """A line continuation right behind a `$` is nothing to a shell: `$\\<newline>'git'` is $'git', `$\\<newline>(...)` a substitution."""
+        end = self.pos + 1
+        while self.text[self.pos] == "$" and self.text.startswith("\\\n", end):
+            end += 2
+        if end > self.pos + 1:
+            self.text, self.shift = self.text[:self.pos + 1] + self.text[end:], self.shift + end - self.pos - 1
+
     def _expansion(self, in_double=False):
+        self._join_dollar()
         start, two = self.pos, self.text[self.pos:self.pos + 2]
         if two[0] == "`":
             inner = Reader(re.sub(r"\\([\\`$])", r"\1", self._pass(BACKTICKS.match(self.text, self.pos)).group(1)), eager_comments=self.eager_comments)
@@ -438,27 +448,28 @@ def _wild_escapes(command):
     """How many escapes that a shell may read as a letter or as the end of the word are written in $'...' texts, at any depth of
     wrapping. Nothing is decoded for this: shells do not agree on these forms (bash reads \\x{74} and \\x{174}, zsh reads \\C-@ as a NUL),
     so the guard counts them instead. Every `$'` opens a text here, also one that only looks like it."""
-    levels, most = [command], 0
-    while "$'" in levels[-1] and len(levels) <= MAX_QUOTING_DEPTH + 1:
+    levels, total = [command], 0
+    while "$'" in levels[-1].replace("\\\n", "") and len(levels) <= MAX_QUOTING_DEPTH + 1:
         levels.append(_ansi(levels[-1], cut=False))
     for level in levels:
-        for text in {level, level.replace("'\"'\"'", "'").replace("'\\''", "'")}:   # 'a'"'"'b' and 'a'\''b': a quote inside single quotes
+        most = 0
+        for text in {level, level.replace("\\\n", ""), level.replace("'\"'\"'", "'").replace("'\\''", "'")}:
             spots = set()
             for opener in re.finditer(r"\$'", text):
                 closed = ANSI_QUOTED.match(text, opener.start())
                 body = closed.group(1) if closed else text[opener.end():]
                 spots.update(opener.end() + pair.start() for pair in ANSI_PAIR.finditer(body) if _wild(pair.group(1)))
             most = max(most, len(spots))
-    return most
+        total += most   # added up over the depths of wrapping: one too many refuses a command, one too few lets it through
+    return total
 
 
 def _pushes(commands):
     """How many of these commands read as a git push that the net (LOOSE_PUSH) shows as well - the two numbers are compared."""
-    total = 0
-    for n, (_, words) in enumerate(commands):
-        size = len(words)
-        if size and any(later[:size] == words and [w.source for w in later[size:size + 1]] == ["}"] for _, later in commands[n + 1:n + 21]):
-            continue   # the same command, read once more with `}` as an argument
+    total, again = 0, {later[:k] for _, later in commands for k, word in enumerate(later) if word.source == "}"}
+    for _, words in commands:
+        if words in again:   # read once more with `}` as an argument: the shorter copy is not counted
+            continue
         total += sum(1 for i, word in enumerate(words) if _is_git(word.text) and parse_push(words, i)
                      and LOOSE_PUSH.search(_probe(" ".join(w.source for w in words[i:]))))
     return total
@@ -506,7 +517,7 @@ def _read_lines(text):
                 line = Reader(text, pos, one_line=True, in_heredoc=True, live_comments=True, eager_comments=eager)
                 try:
                     line.read()
-                    found, stop = found + line.commands, max(stop, line.pos + 1)
+                    found, stop = found + line.commands, max(stop, line.pos + line.shift + 1)
                     counts.append(_pushes(line.commands))
                 except ValueError:
                     counts.append(0)
@@ -1048,6 +1059,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "(( x = 1 << 2 ))\ngit push origin develop", 'bash -c "true\ngit push"', "ssh host git push", "eval git push", 'bash -c "git push origin \'$B\'\ntrue"',
                     "$'gi\\x{74}' $'pus\\x{68}' origin develop", "$'gi\\0x't $'pus\\0x'h origin develop", "$'gi\\x00x't $'pus\\000x'h origin develop", "$'git\\C-@' push origin develop", "$'git\\M-\\C-@' push origin develop", "$'git\\C-@x' $'push\\C-@x' origin develop", "eval $'gi\\\nt' push origin develop", "eval $'gi\\\nt' $'pus\\\nh' origin develop",
                     "$'gi\\x{174}' $'pus\\x{168}' origin develop", "$'gi\\x{74' $'pus\\x{68' origin develop", "$'gi\\0\\'x't $'pus\\0\\'x'h origin develop", "echo 'a$' $'gi\\x{174}' $'pus\\x{168}' origin develop", "eval $'gi\\x{f74} pus\\x{f68} origin develop'", "git push origin $'develo\\x{170}'",
+                    "eval $'gi\\x{174} $\\'pus\\\\x{168}\\' origin develop'", "eval $'$\\'gi\\\\x{174}\\' pus\\x{168} origin develop'", "$\\\n'gi\\x{174}' $\\\n'pus\\x{168}' origin develop", "$\\\n'git' push origin develop", "x=$\\\n(git push origin develop)", "git push origin $\\\n'develop'",
                     "git push origin $'develop\\0x'", "$'git\\0x' push origin develop", "git push origin $'develop\\c@'", "git push origin $'feat\\x2fx'",
                     "[[ x =~ (^|#) ]] && git push origin develop", "[[ x =~ a( #b) ]] && git push origin develop", "echo a;#b\ngit push origin develop", "echo a;#b '\ngit push origin develop\n#'", "env [[ x\necho # '\ngit push origin develop\n#'", "$'git\\c x' push origin develop", "$'gi\\164' push origin develop", "$'gi\\x{74}' push origin develop", "git $'pus\\x{68}' origin develop", "timeout 5 $'gi\\x{74}' push origin develop",
                     "[[ x =~ (^|#) ]] && foo ( #b) && git push origin develop", "cat <<'EOF'\nit's\n[[ x =~ (^|#) ]] && git push origin develop\nEOF",
@@ -1060,7 +1072,7 @@ def _reader_cases(case, on_develop, on_feature):
                     "git -P stash push", "git -C ~ status", "git subtree push --prefix=dist origin feat/x", "git subtree add --prefix=x origin main", "eval git push origin feat/x",
                     "printf $'\\x1b[0m'", "grep -c $'\\u00b7|\\u2014' README.md", "while IFS= read -r -d $'\\0' f; do echo $f; done", "sed $'s/\\x1b\\\\[[0-9;]*m//g' out.log",
                     "git log --oneline | sed $'s/\\x1b\\\\[[0-9;]*m//g'", "git status; printf $'\\033[1mok\\033[0m\\n'", "grep -c $'\\u00b7|\\u2014|\\u2013' README.md", "tr $'\\0' $'\\012' < list", "git push origin feat/x; printf $'\\x1b[0m'",
-                    "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
+                    "echo $\\\n'done'", "git push origin $\\\n'feat/x'", "git push origin $'feat/x'", "ssh host git push origin feat/x", "( # a note\n git push origin feat/x )", "git log --grep push", "echo $'\\e[1mdone' && git status", "printf $'\\x41\\n'", "echo $'a\\tb' && git status", "[[ x =~ (^|#) ]] && git push origin feat/x", "git status ;# a note", "git status # git push origin develop", "[[ -n x ]] # git push origin develop", "echo $((1 << 2))\ngit push origin feat/x"):
         case("on feat/x: %r → pass" % command, command, on_feature, False)
     subprocess.run(["git", "-C", on_develop, "tag", "develop"], check=True)   # git now calls the branch heads/develop
     case("on develop, a tag named develop too: 'git push' → deny", "git push", on_develop, True)
