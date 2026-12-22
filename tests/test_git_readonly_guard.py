@@ -83,6 +83,58 @@ ALLOW_COMMANDS = (
     "git tag --no-contains HEAD",
 )
 
+# The next word is the value of the option, so it is not judged as a path.
+SEPARATE_VALUE_ALLOW = (
+    "git diff --src-prefix '/a/' --dst-prefix '/b/'",
+    "git diff --diff-filter M --stat-width 80",
+    "git log --src-prefix /a/ -p",
+    "git show --date iso HEAD",
+    "git blame --date short f",
+    "git shortlog --group author HEAD",
+    "git name-rev --refs 'heads/*' HEAD",
+    "git stash show --src-prefix=/a/",
+)
+# git reads a word after these options as a revision or a path (`git diff` prints a file outside the repository).
+SEPARATE_VALUE_DENY = (
+    "git diff --unified ../outside f",
+    "git diff --abbrev ../outside f",
+    "git diff -M ../outside f",
+    "git log --format ../outside",
+    "git show --pretty ../outside",
+    "git stash show --src-prefix ../outside",
+    "git rev-list -L ../outside HEAD",
+    "git diff --src-prefix a/ ../outside f",
+    "git diff --diff-filter M /etc/hosts f",
+    "git diff --src-prefix",
+    "git diff --src-prefix --output=x f",
+    "git shortlog --group author",
+)
+GLUED_ALLOW = (
+    "git log -n5", "git log -5", "git log -p -5", "git show -1", "git rev-list -1 HEAD", "git stash list -2",
+    "git blame -L1,10 f", "git grep -C2 foo", "git grep -A3 -B3 foo", "git grep -eTODO -- src", "git diff -U5",
+    "git diff -M90%", "git stash show -U5", "git log -Sfoo", "git log -Gfoo=bar", "git status -sb",
+    "git shortlog -sn HEAD", "git grep -in foo", "git branch -avv",
+)
+GLUED_DENY = (
+    "git diff -U5 ../outside f", "git diff -M90% ../outside f", "git diff -wb ../outside f",
+    "git log -n5 -- ../outside", "git blame -L1,2 ../outside", "git grep -C2 foo ../outside", "git grep -eTODO ../outside",
+    "git grep -Oless TODO", "git grep -nOless TODO", "git grep -nO TODO", "git grep -f../outside",
+    "git grep -nf ../outside", "git grep -ne TODO", "git log -n-1", "git log -5x", "git log -", "git log -oout",
+    "git diff -5", "git diff -Ux", "git diff -O../outside", "git status -sbx", "git shortlog -sn", "git branch -avD x",
+    "git branch -av foo", "git config -le", "git rev-list -L1,2:f HEAD",
+)
+# These make git start a configured program and git has no option that stops it: textconv for status -v, gpg for the sort.
+PROGRAM_DENY = (
+    "git status -v", "git status --verbose", "git status -vv", "git status -vb", "git status -sbv",
+    "git branch --sort=signature", "git branch --sort signature:grade", "git tag --sort=-signature",
+    "git tag --sort='*signature'", "git tag --sort=-version:signature", "git branch --sort=v:signature:key",
+)
+PROGRAM_NEIGHBOR_ALLOW = (
+    "git status -s", "git status -b", "git status --short --branch", "git status --porcelain", "git branch -vv",
+    "git branch --sort=-committerdate", "git branch --sort refname", "git tag --sort=-v:refname",
+    "git tag --sort=contents:signature", "git branch --list --sort refname signature",
+)
+
 DENY_COMMANDS = (
     "git diff | cat",
     "git log > /tmp/x",
@@ -160,6 +212,8 @@ DENY_COMMANDS = (
     "git grep -n TODO -- /etc",
     "git grep -e TODO /etc/hosts",
     "git status --no-optional-locks",
+    "git shortlog --group=format:%GK HEAD",
+    "git shortlog --group %GK HEAD",
     "",
 )
 
@@ -178,12 +232,12 @@ class GuardDecisionTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_allow_commands(self):
-        for command in ALLOW_COMMANDS:
+        for command in ALLOW_COMMANDS + SEPARATE_VALUE_ALLOW + GLUED_ALLOW + PROGRAM_NEIGHBOR_ALLOW:
             with self.subTest(command=command):
                 self.assertEqual(_decision(self.hook.evaluate(_payload(command, self.cwd))), "allow")
 
     def test_deny_commands(self):
-        for command in DENY_COMMANDS:
+        for command in DENY_COMMANDS + SEPARATE_VALUE_DENY + GLUED_DENY + PROGRAM_DENY:
             with self.subTest(command=command):
                 output = self.hook.evaluate(_payload(command, self.cwd))
                 self.assertEqual(_decision(output), "deny")
@@ -225,6 +279,17 @@ class GuardDecisionTest(unittest.TestCase):
     def test_grep_pattern_is_not_a_path_but_later_paths_are(self):
         self.assertIn("path ../other is outside", self._reason("git grep -n TODO ../other -- src"))
         self.assertIn("path /etc is outside", self._reason("git grep -n TODO -- /etc"))
+
+    def test_word_after_an_option_without_separate_value_is_a_path(self):
+        for command in ("git diff --unified ../outside f", "git diff --abbrev ../outside f", "git diff -U5 ../outside f",
+                        "git diff -wb ../outside f", "git grep -eTODO ../outside"):
+            with self.subTest(command=command):
+                self.assertIn("path ../outside is outside", self._reason(command))
+
+    def test_glued_forms_are_passed_on_unchanged(self):
+        self.assertEqual(self._rewritten("git log -n5 -Sfoo"),
+                         "git log --no-ext-diff --no-textconv --no-show-signature -n5 -Sfoo")
+        self.assertEqual(self._rewritten("git status -sb"), "git --no-optional-locks status -sb")
 
     def test_no_optional_locks_after_subcommand_reason(self):
         self.assertIn("--no-optional-locks is a global option; put it before the subcommand "

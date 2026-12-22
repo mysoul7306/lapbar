@@ -37,8 +37,10 @@ NO_EXTERNAL_TOOLS = ("--no-ext-diff", "--no-textconv")
 LOG_OPT_OUTS = NO_EXTERNAL_TOOLS + ("--no-show-signature",)
 OPT_OUTS = {"diff": NO_EXTERNAL_TOOLS, "blame": ("--no-textconv",),
             **dict.fromkeys(("log", "show", "stash list", "stash show", "reflog show"), LOG_OPT_OUTS)}
-FORMAT_OPTIONS = frozenset({"--format", "--pretty"})
+FORMAT_OPTIONS = frozenset({"--format", "--pretty", "--group"})
 SIGNATURE_PLACEHOLDER = re.compile(r"%[-+ ]?G")
+SORT_OPTIONS = frozenset({"--sort"})
+SIGNATURE_SORT_KEY = re.compile(r"(?<!contents:)signature")  # contents:signature is the stored text, no gpg
 REF_PATTERN_OPTIONS = _words("--list -l --contains --no-contains --points-at --merged --no-merged")
 CONFIG_READ_MODES = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l"})
 CONFIG_KEY_MODES = frozenset({"--get", "--get-all", "--get-regexp"})
@@ -46,9 +48,14 @@ CONFIG_KEY_MODES = frozenset({"--get", "--get-all", "--get-regexp"})
 
 @dataclass(frozen=True)
 class OptSpec:
-    """Options a subcommand accepts. `valued` options take the next token as their value."""
+    """Options a subcommand accepts. `valued` options take the next token as their value.
+
+    An option belongs in `valued` only when git itself always takes the next word: that word skips the path check.
+    --unified, --abbrev, --format and --pretty take `=value` only, so in log, show and diff they stay in `flags`.
+    `glued` matches whole short tokens (-U5, -M90%, -5) whose optional value git accepts only when attached."""
     flags: frozenset[str]
     valued: frozenset[str] = frozenset()
+    glued: re.Pattern | None = None
 
 
 @dataclass(frozen=True)
@@ -61,41 +68,50 @@ class Parsed:
 
 DIFF_FLAGS = _words("""--stat --shortstat --numstat --name-only --name-status --summary --compact-summary --dirstat
  -p --patch -u -s --no-patch --raw --patch-with-stat --color --no-color --word-diff --color-words -w
- --ignore-all-space -b --ignore-space-change --ignore-blank-lines --diff-filter -M --find-renames --find-copies
+ --ignore-all-space -b --ignore-space-change --ignore-blank-lines -M --find-renames --find-copies
  --no-renames --relative --abbrev --full-index --minimal --patience --histogram --unified --cached --staged
- --merge-base --check --exit-code --quiet -W --function-context --src-prefix --dst-prefix --no-prefix --stat-width
+ --merge-base --check --exit-code --quiet -W --function-context --no-prefix
  --no-ext-diff --no-textconv -R --no-show-signature""")
+DIFF_VALUED = _words("--src-prefix --dst-prefix --diff-filter --stat-width")
 LOG_FLAGS = DIFF_FLAGS | _words("""--oneline --graph --decorate --no-decorate --all --branches --tags --remotes
- --first-parent --no-merges --merges --reverse --follow --format --pretty --date --abbrev-commit --no-abbrev-commit
- --max-count --skip --left-right --cherry-pick --cherry-mark --topo-order --date-order --boundary --ancestry-path
+ --first-parent --no-merges --merges --reverse --follow --format --pretty --abbrev-commit --no-abbrev-commit
+ --left-right --cherry-pick --cherry-mark --topo-order --date-order --boundary --ancestry-path
  --simplify-by-decoration --full-history --source -i --regexp-ignore-case -E --extended-regexp -F --fixed-strings
  --all-match --invert-grep --pickaxe-all --pickaxe-regex --parents --children --no-notes --mailmap --use-mailmap""")
-LOG_VALUED = _words("-n -L --author --committer --grep --since --until --after --before -S -G --skip --max-count")
-LOG_SPEC = OptSpec(LOG_FLAGS, LOG_VALUED)
-DIFF_SPEC = OptSpec(DIFF_FLAGS)
+LOG_VALUED = DIFF_VALUED | _words("""-n -L --author --committer --grep --since --until --after --before -S -G --skip
+ --max-count --date""")
+DIFF_GLUED = re.compile(r"-U[0-9]+|-M[0-9]+%?")
+LOG_GLUED = re.compile(DIFF_GLUED.pattern + r"|-[0-9]+")
+REV_LIST_GLUED = re.compile(r"-M[0-9]+%?|-[0-9]+")
+LOG_SPEC = OptSpec(LOG_FLAGS, LOG_VALUED, LOG_GLUED)
+DIFF_SPEC = OptSpec(DIFF_FLAGS, DIFF_VALUED, DIFF_GLUED)
+# `git stash show` sorts its words before the diff parser sees them: a separate value is read as the stash name.
+STASH_SHOW_SPEC = OptSpec(DIFF_FLAGS | DIFF_VALUED, glued=DIFF_GLUED)
 SUBCOMMAND_SPECS = {
     "log": LOG_SPEC, "show": LOG_SPEC, "diff": DIFF_SPEC,
-    "blame": OptSpec(_words("""-w -M -s -l -t -n -f -b --porcelain --line-porcelain --incremental --root --date
+    "blame": OptSpec(_words("""-w -M -s -l -t -n -f -b --porcelain --line-porcelain --incremental --root
  --abbrev --reverse --first-parent --show-email --show-number --show-name --no-textconv"""),
-                     _words("-L --ignore-rev --since")),
+                     _words("-L --ignore-rev --since --date")),
     "ls-files": OptSpec(_words("""-c --cached -d --deleted -m --modified -o --others -i --ignored -s --stage -u
  --unmerged -t -v -f -z --full-name --abbrev --exclude-standard --directory --no-empty-directory --error-unmatch
- --deduplicate --format --eol"""), _words("-x --exclude")),
+ --deduplicate --eol"""), _words("-x --exclude --format")),
     "ls-tree": OptSpec(_words("""-d -r -t -l --long -z --name-only --name-status --object-only --full-name
- --full-tree --abbrev --format""")),
+ --full-tree --abbrev"""), _words("--format")),
     "cat-file": OptSpec(_words("-t -s -p")),
     "rev-parse": OptSpec(_words("""--abbrev-ref --symbolic-full-name --symbolic --short --verify -q --quiet
  --show-toplevel --git-dir --absolute-git-dir --git-common-dir --is-inside-work-tree --is-bare-repository
  --show-prefix --show-cdup --all --branches --tags --remotes""")),
-    "rev-list": OptSpec(LOG_FLAGS | _words("--count --left-only --right-only --objects"), LOG_VALUED),
+    # rev-list has no -L and no -U: git reads the word after -L as a revision
+    "rev-list": OptSpec(LOG_FLAGS | _words("--count --left-only --right-only --objects"), LOG_VALUED - {"-L"},
+                        REV_LIST_GLUED),
+    # no -v and no --verbose: they print a diff through the configured textconv program, and status has no --no-textconv
     "status": OptSpec(_words("""-s --short -b --branch --porcelain --long -u --untracked-files --ignored
- --ignore-submodules -z --column --no-column --ahead-behind --no-ahead-behind --renames --no-renames --show-stash -v
- --verbose""")),
+ --ignore-submodules -z --column --no-column --ahead-behind --no-ahead-behind --renames --no-renames --show-stash""")),
     "describe": OptSpec(_words("--tags --all --long --abbrev --always --contains --exact-match --first-parent"),
                         _words("--match --exclude --candidates")),
-    "shortlog": OptSpec(_words("""-n --numbered -s --summary --format --group -c --committer --all --no-merges
- --merges --first-parent"""), _words("--since --until --after --before --author")),
-    "name-rev": OptSpec(_words("--name-only --tags --refs --exclude --all --always --no-undefined")),
+    "shortlog": OptSpec(_words("""-n --numbered -s --summary --format -c --committer --all --no-merges
+ --merges --first-parent"""), _words("--since --until --after --before --author --group")),
+    "name-rev": OptSpec(_words("--name-only --tags --all --always --no-undefined"), _words("--refs --exclude")),
     "grep": OptSpec(_words("""-n --line-number -i --ignore-case -w --word-regexp -v --invert-match -l
  --files-with-matches -L --files-without-match -c --count -h -H --heading --break -E --extended-regexp -F
  --fixed-strings -G --basic-regexp -P --perl-regexp --and --or --not --all-match --cached --untracked -q --quiet -o
@@ -107,6 +123,21 @@ BRANCH_SPEC = OptSpec(REF_PATTERN_OPTIONS | _words("-a -r --all --remotes -v -vv
 TAG_SPEC = OptSpec(REF_PATTERN_OPTIONS, REF_VALUED)
 WORKTREE_LIST_SPEC = OptSpec(_words("--porcelain -v --verbose -z"))
 CONFIG_SPEC = OptSpec(CONFIG_READ_MODES | _words("--show-origin --show-scope --null -z --name-only"))
+
+
+def _short_keys(token: str, spec: OptSpec) -> frozenset[str]:
+    """Option keys of a glued short form (-n5, -U5, -5) or a bundle of plain flags (-sb); empty when not accepted.
+
+    None of these forms reads the next word, so the word after one still gets the path check. As with a separate
+    value, a glued one may not start with '-'."""
+    if spec.glued and spec.glued.fullmatch(token):
+        return frozenset({token[:2]})
+    if token.startswith("--") or len(token) < 3:
+        return frozenset()
+    if token[:2] in spec.valued:
+        return frozenset() if token[2] == "-" else frozenset({token[:2]})
+    letters = frozenset("-" + letter for letter in token[1:])
+    return letters if letters <= spec.flags else frozenset()
 
 
 def parse_options(args: tuple[str, ...], spec: OptSpec) -> Parsed:
@@ -127,10 +158,11 @@ def parse_options(args: tuple[str, ...], spec: OptSpec) -> Parsed:
                 return Parsed("option %s needs a value that does not start with '-'." % token)
             seen, i = seen | {key}, i + 2
             continue
-        if key not in spec.flags and key not in spec.valued:
+        keys = frozenset({key}) if key in spec.flags | spec.valued else _short_keys(token, spec)
+        if not keys:
             unknown = "option %s is not on the read-only list." % token
             return Parsed(GLOBAL_ONLY_REASON if key == NO_OPTIONAL_LOCKS else unknown)
-        seen, i = seen | {key}, i + 1
+        seen, i = seen | keys, i + 1
     return Parsed(None, positional, seen, positional)
 
 
@@ -168,7 +200,7 @@ CHECKERS = {
     **{name: _rules(spec) for name, spec in SUBCOMMAND_SPECS.items()},
     "shortlog": _rules(SUBCOMMAND_SPECS["shortlog"], SHORTLOG_RULE), "config": _rules(CONFIG_SPEC, *CONFIG_RULES),
     "branch": _rules(BRANCH_SPEC, BARE_NAME_RULE), "tag": _rules(TAG_SPEC, BARE_NAME_RULE),
-    "stash": partial(_check_modes, {"list": _rules(LOG_SPEC), "show": _rules(DIFF_SPEC)}, False),
+    "stash": partial(_check_modes, {"list": _rules(LOG_SPEC), "show": _rules(STASH_SHOW_SPEC)}, False),
     "worktree": partial(_check_modes, {"list": _rules(WORKTREE_LIST_SPEC, NO_NAMES_RULE)}, False),
     "reflog": partial(_check_modes, {"show": _rules(LOG_SPEC)}, True),
     "remote": partial(_check_modes, {"-v": LIST_REMOTES, "--verbose": LIST_REMOTES,
@@ -216,10 +248,19 @@ def _escapes(path: str, current: str, base: str) -> bool:
     return not _inside(os.path.realpath(os.path.join(current, path)), base)
 
 
-def _signature_format(args: tuple[str, ...]) -> bool:
-    """A %G placeholder (also %+G, %-G, % G) in a --format/--pretty value makes git run gpg."""
-    return any(SIGNATURE_PLACEHOLDER.search(token) and FORMAT_OPTIONS & {token.split("=", 1)[0], previous}
+def _in_value(pattern: re.Pattern, options: frozenset[str], args: tuple[str, ...]) -> bool:
+    """`pattern` occurs in the value, joined by '=' or the next word, of one of `options`."""
+    return any(pattern.search(token) and options & {token.split("=", 1)[0], previous}
                for previous, token in zip(("",) + args, args))
+
+
+def _runs_gpg(args: tuple[str, ...]) -> str | None:
+    """Deny reason for a value that makes git run gpg: a %G placeholder (also %+G, %-G, % G) or a signature sort key."""
+    if _in_value(SIGNATURE_PLACEHOLDER, FORMAT_OPTIONS, args):
+        return "%G format placeholders run gpg; leave them out."
+    if _in_value(SIGNATURE_SORT_KEY, SORT_OPTIONS, args):
+        return "sorting by signature runs gpg; use another key."
+    return None
 
 
 def parse_globals(tokens: tuple[str, ...], cwd: str) -> tuple[str | None, int, str]:
@@ -276,9 +317,7 @@ def _subcommand_reason(name: str, args: tuple[str, ...], current: str, base: str
     outside = next((path for path in paths if _escapes(path, current, base)), None)
     if outside is not None:
         return "path %s is outside the working directory." % outside
-    if _signature_format(args):
-        return "%G format placeholders run gpg; leave them out."
-    return None
+    return _runs_gpg(args)
 
 
 def rewrite(tokens: tuple[str, ...], sub: int) -> str:
@@ -339,6 +378,21 @@ SELF_TEST_ALLOW = (
     "git grep -n TODO -- src", "/usr/bin/git status --short", "git --no-optional-locks status",
     "git shortlog -s -n HEAD", "git grep -n '/api/v1' -- src", "git grep -n ../x -- src",
     "git shortlog -s -n --all", "git tag --no-contains HEAD",
+    # options whose value is the next word: the value is not a path
+    "git diff --src-prefix '/a/' --dst-prefix '/b/'", "git diff --diff-filter M --stat-width 80", "git log --src-prefix /a/ -p",
+    "git log --date short", "git show --date iso HEAD", "git blame --date short f", "git shortlog --group author HEAD",
+    "git name-rev --refs 'heads/*' --exclude 'tags/*' HEAD", "git rev-list --date short HEAD",
+    "git stash show --src-prefix=/a/",
+    # values glued to a short option, and bundles of plain flags
+    "git log -n5", "git log -5", "git log -p -5", "git show -1", "git rev-list -1 HEAD", "git stash list -2",
+    "git reflog show -3", "git blame -L1,10 f", "git blame -L/x/,+2 f", "git grep -C2 foo", "git grep -A3 -B3 foo",
+    "git grep -eTODO -- src", "git diff -U5", "git diff -M90% --stat", "git log -U5 -p", "git stash show -U5",
+    "git log -Sfoo", "git log -Gfoo=bar", "git status -sb", "git shortlog -sn HEAD", "git grep -in foo",
+    "git branch -avv", "git diff -wb", "git ls-tree -rl HEAD",
+    # neighbors of the denied status and --sort forms
+    "git status -s", "git status -b", "git status --short --branch", "git status --porcelain", "git status -su",
+    "git branch --sort=-committerdate", "git branch --sort refname", "git tag --sort=refname", "git tag --sort=-v:refname",
+    "git tag --sort=contents:signature", "git branch --list --sort refname signature",
 )
 SELF_TEST_DENY = (
     "git diff | cat", "git log > /tmp/x", "git log -n 3 ; rm -rf x", "git diff --output=/tmp/x",
@@ -353,6 +407,26 @@ SELF_TEST_DENY = (
     "git log -- ../other", "git log -n 1 --format=%GK", "git log --pretty='format:%G?'", "git shortlog -s -n",
     "git log -n 1 --format=%+GK", "git log -n 1 --format='% G?'", "git log --pretty=format:%-GS",
     "git status --no-optional-locks",
+    # git takes no separate value here, so the next word is a path (git diff prints a file outside the repository)
+    "git diff --unified ../outside f", "git diff --abbrev ../outside f", "git log --format ../outside",
+    "git show --pretty ../outside", "git blame --abbrev ../outside", "git stash show --src-prefix ../outside",
+    "git rev-list -L ../outside HEAD", "git rev-list -L1,2:f HEAD", "git diff -M ../outside f",
+    # one value only: the word after it is a path again
+    "git diff --src-prefix a/ ../outside f", "git diff --diff-filter M /etc/hosts f", "git diff -U5 ../outside f",
+    "git diff -M90% ../outside f", "git log -n5 -- ../outside", "git blame -L1,2 ../outside", "git grep -C2 foo ../outside",
+    "git grep -eTODO ../outside", "git diff -wb ../outside f", "git diff --src-prefix", "git diff --src-prefix --output=x f",
+    # glued forms that stay closed: programs, files, a valued option inside a bundle, look-alikes
+    "git grep -Oless TODO", "git grep -nOless TODO", "git grep -nO TODO", "git grep -f../outside", "git grep -nf ../outside",
+    "git grep -ne TODO", "git log -n-1", "git diff -5", "git diff -O../outside", "git diff -Ux", "git diff -M90%x",
+    "git log -5x", "git log -oout", "git status -sbx", "git log -", "git shortlog -sn", "git branch -avD x",
+    "git branch -av foo", "git tag -lv", "git config -le", "git stash show -5",
+    "git shortlog --group=format:%GK HEAD", "git shortlog --group %GK HEAD", "git shortlog --group author",
+    # status -v prints a diff through the configured textconv program and has no option to turn that off
+    "git status -v", "git status --verbose", "git status -vv", "git status -vb", "git status -sbv", "git -C sub status -v",
+    # a signature sort key makes git run gpg, also dereferenced or compared as a version
+    "git branch --sort=signature", "git branch --sort signature:grade", "git tag --sort=-signature",
+    "git tag --sort='*signature'", "git tag --sort '*signature:key'", "git tag --sort=-version:signature",
+    "git branch --sort=v:signature:key", "git branch --sort=refname --sort=signature",
 )
 SELF_TEST_REWRITE = (
     ("git diff --stat", "git diff --no-ext-diff --no-textconv --stat"),

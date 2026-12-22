@@ -60,5 +60,6 @@ if (A.synth) {
     required: ['summary', 'merged_items', 'decisions_needed', 'measurement_requests', 'conflicts'] }
   synth = await agent(`${APPROVAL}\n취합 레인이야~ 아래 레인 결과를 합쳐 줘 (판단을 새로 하지 말고 병합만): 같은 주장은 하나로 (sources 에 레인 key, file 과 line 은 claim 문장이 아니라 칸에), 서로 어긋나는 주장은 conflicts 에, 사용자나 부모가 정해야 할 것은 decisions_needed 에, [실측 요청] 은 같은 항목을 레인마다 다른 명령 꼴로 냈어도 하나로 합쳐 measurement_requests 에 (decisions_needed 에 섞지 않기). 읽기 전용.\n${COMMON_READ}\n레인 결과 (JSON):\n${JSON.stringify(laneOut).slice(0, 120000)}`,
     { label: 'synth', phase: 'Synth', schema: SYNTH_SCHEMA, model: 'opus', effort: 'high', agentType: 'review-readonly' })
+  if (!synth) log('취합 agent 결과 없음 - lanes 의 레인 결과를 부모가 직접 합친다')
 }
 return { lanes: laneOut, decisions_needed: decisions, measurement_requests: measurements, synth, missing }
