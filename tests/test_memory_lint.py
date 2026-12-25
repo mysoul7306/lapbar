@@ -516,14 +516,17 @@ class HookCase(HookSetup):
         self.broken_memory()
         cases = (({"allow_ip": ["8.8.8.8", 5]}, "allow_ip must be"), ({"allow_ip": None}, "allow_ip must be"),
                  ({"max_bytes": "lots"}, "max_bytes must be"), ({"max_bytes": None}, "max_bytes must be"),
-                 ({"allow_ip": ["not-an-ip"]}, "rc=1 ValueError"))
+                 ({"allow_ip": ["not-an-ip"]}, "memory-lint.json: allow_ip entry 1 is not an IP or a CIDR"),
+                 ({"allow_ip": ["8.8.8.8", "203."]}, "memory-lint.json: allow_ip entry 2 is not an IP or a CIDR"),
+                 ({"allow_ip": "8.8.8.8, 8.8.4.4/33"}, "memory-lint.json: allow_ip entry 2 is not an IP or a CIDR"))
         for values, reason in cases:
             with self.subTest(values=values):
                 self.configure(**values)
                 text = self.context(f"s{cases.index((values, reason))}")
                 self.assertIn("[check failed]", text)
                 self.assertIn(reason, text)
-                self.assertNotIn("not-an-ip", text)
+                for value in ("not-an-ip", "203.", "8.8.4.4/33"):  # the place of the entry is told, never its value
+                    self.assertNotIn(value, text)
         for text, reason in (("[]", "must be an object"), ('{"allow_ip": ["192.0.2.9"],}', "is not valid JSON"), ("", "is not valid JSON")):
             with self.subTest(config=text):
                 write(self.home / ".claude/memory-lint.json", text)
@@ -797,7 +800,11 @@ class SameResultByHandCase(HookSetup):
 
     def test_broken_config_fails_by_hand_for_the_same_reason(self):
         memory = self.broken_memory()
-        for text, reason in (("[]", "must be an object"), ("{", "is not valid JSON"), ('{"allow_ip": 5}', "allow_ip must be a string or a list of strings")):
+        for text, reason in (("[]", "must be an object"), ("{", "is not valid JSON"), ('{"allow_ip": 5}', "allow_ip must be a string or a list of strings"),
+                             ('{"allow_ip": ["8.8.8.8", "203."]}', "allow_ip entry 2 is not an IP or a CIDR"),
+                             ('{"allow_ip": "8.8.4.4/33"}', "allow_ip entry 1 is not an IP or a CIDR"),
+                             ('{"allow_ip": ["", " ", "203."]}', "allow_ip entry 3 is not an IP or a CIDR"),  # the place in the list as written
+                             ('{"allow_ip": ["8.8.8.8,8.8.4.4", "203."]}', "allow_ip entry 3 is not an IP or a CIDR")):  # counted after the split at commas
             with self.subTest(config=text):
                 write(self.home / ".claude/memory-lint.json", text)
                 self.assertIn(f"[check failed] memory-lint.json: {reason}", self.context(text))
@@ -805,6 +812,21 @@ class SameResultByHandCase(HookSetup):
                 self.assertEqual((done.returncode, done.stdout), (2, ""))
                 self.assertIn(f"memory-lint.json: {reason}", done.stderr)
                 self.assertNotIn("Traceback", done.stderr)
+                for value in ("203.", "8.8.4.4/33"):
+                    self.assertNotIn(value, done.stderr)
+
+    def test_allow_ip_option_that_is_no_ip_fails_with_the_reason(self):
+        memory = self.broken_memory()
+        lint = str(self.home / ".claude/scripts/memory-lint.py")
+        write(self.home / ".claude/memory-lint.json", "{")  # the option wins: the file is not what failed
+        for value, nth in (("203.", 1), ("8.8.8.8,not-an-ip", 2), ("8.8.8.8, ,10.0.0.0/40", 3), (",203.", 2)):  # a blank entry keeps its place
+            with self.subTest(value=value):
+                done = self.run_script(lint, str(memory), "--allow-ip", value)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertEqual(done.stderr, f"memory-lint: [check failed] --allow-ip: allow_ip entry {nth} is not an IP or a CIDR\n")
+        done = self.run_script(lint, str(memory), "--allow-ip", " 8.8.8.8 , 192.0.2.0/24 ,")
+        self.assertEqual(done.returncode, 1, "a list that can be read still runs the lint (the broken link is a hard problem)")
+        self.assertIn("=== result: ", done.stdout)
 
 
 class SkipDirsCase(HookSetup):

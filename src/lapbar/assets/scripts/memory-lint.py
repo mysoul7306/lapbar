@@ -5,7 +5,9 @@ Usage: python3 ~/.claude/scripts/memory-lint.py <memory dir>... [--days N] [--al
   --days N      style and frontmatter checks cover only files modified in the last N days (default 2). Links, IPs, secrets are always checked in full
   --allow-ip P  public IPs or CIDRs to allow (comma separated, e.g. public service VIPs). Without it: allow_ip of memory-lint.json in the install folder
                 (the parent of scripts/, ~/.claude by default - the file the SessionStart hook reads), and 8.8.8.8,8.8.4.4 when that is not set.
-                A memory-lint.json that cannot be used ends the run with exit code 2 and the reason. The option wins, the file is not read then
+                A memory-lint.json that cannot be used ends the run with exit code 2 and the reason. The option wins, the file is not read then.
+                An entry that is neither an IP nor a CIDR, in the file or in the option, also ends the run with exit code 2: the reason names its place, not its value
+                (entry <n>, counted after the whole list is split at commas - a blank entry keeps its place)
   --archive     also scan archive/ for IPs and secrets (default is live files only)
 Output hides values (first IP octet, secret length only) and prints file:line only.
 
@@ -67,6 +69,20 @@ def config_allow_ip():
     return ','.join(ips)
 
 
+def networks(allow_ip):
+    """The networks of a comma list of IPs and CIDRs. ValueError when an entry is neither: it tells the place of the entry, never its value
+    (the hook passes the reason on to the session). The place is counted in the list as split at commas; a blank entry is skipped but keeps its place."""
+    found = []
+    for nth, part in enumerate((p.strip() for p in allow_ip.split(',')), 1):
+        if not part:
+            continue
+        try:
+            found.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            raise ValueError(f'allow_ip entry {nth} is not an IP or a CIDR') from None
+    return found
+
+
 ap = argparse.ArgumentParser()
 ap.add_argument('dirs', nargs='+')
 ap.add_argument('--days', type=int, default=2)
@@ -76,11 +92,10 @@ ap.add_argument('--style', action='store_true', help='also print em/en dash, mid
 ap.add_argument('--desc-dates', action='store_true', help='DESC-STALE when the latest date in description is older than the latest date in the body (warning only)')
 a = ap.parse_args()
 try:
-    allow_ip = config_allow_ip() if a.allow_ip is None else a.allow_ip
+    allow = networks(config_allow_ip() if a.allow_ip is None else a.allow_ip)
 except ValueError as e:
-    print(f'memory-lint: [check failed] {CONFIG}: {e}', file=sys.stderr)
+    print(f"memory-lint: [check failed] {CONFIG if a.allow_ip is None else '--allow-ip'}: {e}", file=sys.stderr)
     sys.exit(2)
-allow = [ipaddress.ip_network(p.strip(), strict=False) for p in allow_ip.split(',') if p.strip()]
 
 
 def allowed(ip):

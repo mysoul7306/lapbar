@@ -10,13 +10,14 @@ UNLISTED files (no index points to them), ROUTER-UNLISTED chapters, STRAY files 
 - Under the folders listed in MEMORY_LINT_SKIP_DIRS (comma list, empty by default) Local is not checked. /a/b or ~/a = that folder and everything below it,
   a name (node_modules) = a folder of that name anywhere. Whole names only, never a piece of one.
   An absolute entry that is not an existing folder (/.keep-out) also matches anywhere, as it did when entries were compared as text
-- A failed check (timeout, a lint that died before its result line, a missing lint script, a config file that is broken or has a value of the wrong type)
+- A failed check (timeout, a lint that died before its result line, a missing lint script, a config file that is broken, has a value of the wrong type
+  or an allow_ip entry that is neither an IP nor a CIDR)
   is a [check failed] line, distinct from the normal silent result. Problem lines the lint printed before it stopped follow it, same order and limits.
   Without any memory folder the hook stays silent. Exit 0 on any exception
 Config = memory-lint.json in the install folder {"allow_ip": ["8.8.8.8", "8.8.4.4"], "max_bytes": 1000}. The lint reads the same file and holds
   the default allow_ip, so the command in a notice gives the same result by hand
 Manual test: printf '{"cwd":"/path","session_id":"x"}' | python3 ~/.claude/hooks/memory-lint-hook.py"""
-import json, os, re, shlex, sys, subprocess, hashlib
+import json, os, re, shlex, sys, subprocess, hashlib, ipaddress
 HOME = os.path.expanduser('~')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the install folder. Not realpath: a symlinked hook belongs to the folder of the link
 LINT = os.path.join(ROOT, 'scripts', 'memory-lint.py')
@@ -70,8 +71,9 @@ def shown(path):
     """A path for a notice, ready to paste into a shell: ~/ for the user home, quoted when it needs to be."""
     return '~/' + shlex.quote(path[len(HOME) + 1:]) if path.startswith(HOME + os.sep) else shlex.quote(path)
 def settings():
-    """(allow_ip as a comma list or None when it is not set, max_bytes) from the config file. ValueError with the reason when a value has the wrong type.
-    The reading rules and the reasons for allow_ip are the same as in config_allow_ip() of memory-lint.py."""
+    """(allow_ip as a comma list or None when it is not set, max_bytes) from the config file. ValueError with the reason when a value has the wrong type
+    or an allow_ip entry is neither an IP nor a CIDR.
+    The reading rules and the reasons for allow_ip are the same as in config_allow_ip() and networks() of memory-lint.py."""
     try:
         cfg = json.load(open(CFG, encoding='utf-8'))
     except FileNotFoundError:
@@ -86,6 +88,13 @@ def settings():
     allow = [allow] if isinstance(allow, str) else allow
     if not isinstance(allow, list) or not all(isinstance(p, str) for p in allow):
         raise ValueError('allow_ip must be a string or a list of strings')
+    for nth, part in enumerate((p.strip() for p in ','.join(allow).split(',')), 1):
+        if not part:   # skipped, but it keeps its place in the count
+            continue
+        try:
+            ipaddress.ip_network(part, strict=False)
+        except ValueError:   # the place of the entry, never its value: this text reaches the session
+            raise ValueError(f'allow_ip entry {nth} is not an IP or a CIDR') from None
     try:
         return ','.join(allow) if 'allow_ip' in cfg else None, int(cfg.get('max_bytes', 1000))
     except (TypeError, ValueError, OverflowError):
