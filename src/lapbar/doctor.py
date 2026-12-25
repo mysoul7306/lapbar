@@ -142,7 +142,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParse
 
 
 def run(args: argparse.Namespace) -> int:
-    target = Path(args.target).expanduser().resolve()
+    target = wiring.absolute_target(Path(args.target))
     checks = diagnose(target)
     print(f"lapbar doctor -> {target}")
     print(format_table(HEADERS, [(c.kind, c.item, c.result, c.detail) for c in checks]))
@@ -159,7 +159,7 @@ def exit_code(checks: tuple[Check, ...]) -> int:
 def diagnose(target: Path, assets_root: AssetRoot | None = None,
              python: str | None = None) -> tuple[Check, ...]:
     """Run every check. `python` overrides the interpreter used for self-tests and probes."""
-    target = target.expanduser().resolve()  # same absolute form install wires
+    target = wiring.absolute_target(target)  # same absolute form install wires
     manifest = asset_mod.load_manifest(assets_root)
     hooks = tuple(a for a in manifest if a.is_hook)
     exist = tuple(_check_exists(a, target) for a in manifest)

@@ -83,6 +83,34 @@ class DoctorTest(DoctorCase):
             checks = self.diagnose()
         self.assertEqual(self.results(checks)[("wiring", "hooks/guard.py")], doctor.PASS)
 
+    def test_symlinked_home_passes_by_either_name(self) -> None:
+        # the link was made after the install (wiring names the real folder), or before it (wiring names the link)
+        link = self.base / "linked" / ".claude"
+        link.parent.mkdir()
+        link.symlink_to(self.target, target_is_directory=True)
+        for wired_as in (self.target, link):
+            with self.subTest(wired_as=wired_as.parent.name):
+                self.rewire_guard("Bash", f"python3 {wired_as}/hooks/guard.py")
+                for asked in (self.target, link):
+                    checks = doctor.diagnose(asked, assets_root=self.assets, python=sys.executable)
+                    self.assertEqual({c.result for c in checks}, {doctor.PASS}, [c for c in checks if c.result != doctor.PASS])
+
+    def test_symlinked_home_is_checked_under_the_name_it_was_given(self) -> None:
+        link = self.base / "linked" / ".claude"
+        link.parent.mkdir()
+        link.symlink_to(self.target, target_is_directory=True)
+        out = io.StringIO()
+        with mock.patch("lapbar.assets.default_root", return_value=self.assets), contextlib.redirect_stdout(out):
+            code = doctor.run(argparse.Namespace(target=str(link)))
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines()[0], f"lapbar doctor -> {link}")
+        seen = []
+        real_run = subprocess.run
+        with mock.patch("lapbar.doctor.subprocess.run", side_effect=lambda argv, **kw: seen.append(argv) or real_run(argv, **kw)):
+            doctor.diagnose(link, assets_root=self.assets, python=sys.executable)
+        scripts = {argv[1] for argv in seen}
+        self.assertEqual(scripts, {f"{link}/hooks/guard.py", f"{link}/hooks/agent-guard.py"}, "hooks are started by the link's name, as Claude Code starts them")
+
     def test_wiring_under_other_matcher_fails(self) -> None:
         self.rewire_guard("Write", f"python3 {self.target}/hooks/guard.py")
         checks = self.diagnose()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -318,6 +320,180 @@ class SafetyTest(InstallTestCase):
             os.chdir(cwd)
         command = self.settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertEqual(command, f"python3 {self.target}/hooks/guard.py")
+
+    def link_target_to(self, real: Path) -> Path:
+        """Make the target a symlink to a real folder elsewhere, as a dotfiles setup does."""
+        real.mkdir(parents=True)
+        self.target.parent.mkdir(parents=True, exist_ok=True)
+        self.target.symlink_to(real, target_is_directory=True)
+        return real
+
+    def test_symlinked_target_is_written_by_the_name_it_was_given(self) -> None:
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        result = self.install()
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(self.target.is_symlink(), "the link itself stays")
+        command = self.settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(command, f"python3 {self.target}/hooks/guard.py")
+        for rel in ("agents/reviewer.md", "commands/lane.md"):
+            body = (real / rel).read_text(encoding="utf-8")
+            self.assertEqual(body, rendered(rel, self.target))
+            self.assertNotIn(str(real), body)
+        again = self.install()
+        self.assertEqual(set(self.statuses(again).values()), {inst.SAME})
+
+    def test_files_that_name_the_real_folder_of_a_link_are_the_same_until_forced(self) -> None:
+        # what 0.4.1 and older wrote into a symlinked home: the folder behind the link
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        inst.install(real, assets_root=self.assets)
+        old = (real / "agents/reviewer.md").read_text(encoding="utf-8")
+        self.assertIn(f"python3 {real}/hooks/agent-guard.py", old)
+        again = self.install()
+        row = next(r for r in again.rows if r.item == "agents/reviewer.md")
+        self.assertEqual(row.status, inst.SAME)
+        self.assertIn("--force", row.detail)
+        self.assertEqual(again.warnings, ())
+        self.assertEqual((real / "agents/reviewer.md").read_text(encoding="utf-8"), old, "not rewritten without --force")
+        self.assertEqual(self.commands("PreToolUse"), [f"python3 {real}/hooks/guard.py"], "the old wiring still counts")
+        wired = [r for r in again.rows if r.item.startswith("settings.json [")]
+        self.assertEqual([(r.status, r.detail) for r in wired], [(inst.SAME, inst.LINK_FOLLOWED)] * 2, "and the row says what it names")
+        self.assertEqual(self.backups(), [], "settings.json is not written without --force")
+        forced = self.install(force=True)
+        row = next(r for r in forced.rows if r.item == "agents/reviewer.md")
+        self.assertEqual(row.status, inst.INSTALLED)
+        self.assertEqual((real / "agents/reviewer.md").read_text(encoding="utf-8"),
+                         rendered("agents/reviewer.md", self.target))
+        self.assertEqual(self.commands("PreToolUse"), [f"python3 {self.target}/hooks/guard.py"])
+        self.assertEqual(self.commands("SessionStart"), [f"python3 {self.target}/hooks/start.py"])
+        self.assertEqual(len(self.backups()), 1, "settings.json is backed up before the wiring is rewritten")
+        settled = self.install(force=True)
+        self.assertEqual(set(self.statuses(settled).values()), {inst.SAME})
+        self.assertEqual({r.detail for r in settled.rows}, {""})
+
+    def commands(self, event: str) -> list[str]:
+        return [h["command"] for entry in self.settings()["hooks"][event] for h in entry["hooks"]]
+
+    def test_force_rewrites_only_the_wiring_that_names_the_folder_behind_the_link(self) -> None:
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        by_hand, old, new = "python3 ~/.claude/hooks/guard.py", f"python3 {real}/hooks/guard.py", f"python3 {self.target}/hooks/guard.py"
+        other = {"type": "command", "command": "python3 /opt/other/audit.py", "timeout": 5}
+        empty = {"matcher": "Bash", "hooks": [], "note": "kept by its owner"}
+
+        def line(command: str, **more) -> dict:
+            return {"type": "command", "command": command, **more}
+
+        (real / "settings.json").write_text(json.dumps({"env": {"KEEP": "1"}, "hooks": {
+            "PreToolUse": [{"matcher": "Write", "hooks": [line(old)]},
+                           empty,
+                           {"matcher": "Bash", "hooks": [other, line(old, timeout=9), line(old, **{"if": "Bash(git push *)"})]},
+                           {"matcher": "Bash", "hooks": [line(new, timeout=9)]},
+                           {"matcher": "Bash", "hooks": [line(new, timeout=9), line(new)]}],
+            "SessionStart": [{"hooks": [line(by_hand.replace("guard", "start"))]}]}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.target.parent)}):
+            dry = self.install(force=True, dry_run=True)
+            self.assertEqual(self.backups(), [], "a dry run writes nothing")
+            self.assertEqual(self.commands("PreToolUse").count(old), 3)
+            row = next(r for r in dry.rows if r.item.startswith("settings.json [PreToolUse"))
+            self.assertEqual(row.status, inst.DRY)
+            self.install(force=True)
+        settings = self.settings()
+        self.assertEqual(settings["env"], {"KEEP": "1"})
+        self.assertEqual(settings["hooks"]["PreToolUse"], [
+            {"matcher": "Write", "hooks": [line(old)]},  # another matcher: not lapbar's wiring
+            empty,  # an entry that was empty before stays
+            # renamed in place with their other keys; a line that differs in a key (a condition, a timeout) is another line and stays
+            {"matcher": "Bash", "hooks": [other, line(new, timeout=9), line(new, **{"if": "Bash(git push *)"})]},
+            # only the exact copy of a renamed line is dropped, and the entry it leaves empty with it
+            {"matcher": "Bash", "hooks": [line(new)]},
+        ])
+        self.assertEqual(self.commands("SessionStart"), [by_hand.replace("guard", "start")], "wiring written by hand is left alone")
+
+    def test_two_equal_lines_that_were_there_before_are_not_touched(self) -> None:
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        old, new = f"python3 {real}/hooks/guard.py", f"python3 {self.target}/hooks/guard.py"
+        twice = [{"type": "command", "command": new}, {"type": "command", "command": new}]
+        (real / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": twice}, {"matcher": "Bash", "hooks": [{"type": "command", "command": old, "timeout": 3}]}]}}),
+            encoding="utf-8")
+        self.install(force=True)
+        self.assertEqual(self.settings()["hooks"]["PreToolUse"], [
+            {"matcher": "Bash", "hooks": twice}, {"matcher": "Bash", "hooks": [{"type": "command", "command": new, "timeout": 3}]}])
+
+    def test_old_wiring_of_a_hook_that_was_not_replaced_is_still_pointed_out(self) -> None:
+        # the usual upgrade: the packaged hook changed, so without --force the file differs and its wiring is not touched
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        inst.install(real, assets_root=self.assets)
+        (self.assets / "hooks/guard.py").write_text(FAKE_FILES["hooks/guard.py"] + "# a newer version\n", encoding="utf-8")
+        result = self.install()
+        self.assertEqual(self.statuses(result)["hooks/guard.py"], inst.DIFFERS)
+        rows = {r.item.split("] ")[1]: r for r in result.rows if r.item.startswith("settings.json [")}
+        self.assertEqual(rows["hooks/guard.py"].status, inst.SKIPPED)
+        self.assertIn("hook file not installed", rows["hooks/guard.py"].detail)
+        self.assertIn(inst.LINK_FOLLOWED, rows["hooks/guard.py"].detail)
+        self.assertEqual((rows["hooks/start.py"].status, rows["hooks/start.py"].detail), (inst.SAME, inst.LINK_FOLLOWED))
+        self.assertEqual(self.backups(), [])
+        # asked by the folder's own name there is no link in play: the skipped rows say nothing about one
+        (real / "hooks/start.py").write_text("print('edited')\n", encoding="utf-8")
+        direct = inst.install(real, assets_root=self.assets)
+        self.assertEqual([r.detail for r in direct.rows if r.status == inst.SKIPPED], ["hook file not installed"] * 2)
+
+    def test_broken_link_as_target_gets_its_folder_as_before(self) -> None:
+        real = self.base / "not-yet" / "claude-home"
+        self.target.parent.mkdir(parents=True)
+        self.target.symlink_to(real, target_is_directory=True)
+        dry = self.install(dry_run=True)
+        self.assertEqual((dry.exit_code, real.exists()), (0, False))
+        result = self.install()
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(self.target.is_symlink())
+        self.assertTrue((real / "hooks/guard.py").is_file())
+        self.assertEqual(self.commands("PreToolUse"), [f"python3 {self.target}/hooks/guard.py"])
+
+    def test_link_whose_name_needs_quoting_falls_back_to_its_folder(self) -> None:
+        # 0.4.1 wrote the folder behind the link, so such a link worked; its own name cannot be pasted unquoted
+        real = self.base / "elsewhere" / "claude-home"
+        real.mkdir(parents=True)
+        link = self.base / "my link"
+        link.symlink_to(real, target_is_directory=True)
+        result = inst.install(link, assets_root=self.assets)
+        self.assertEqual((result.exit_code, result.target), (0, real))
+        settings = json.loads((real / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"], f"python3 {real}/hooks/guard.py")
+        unsafe_real = self.base / "real folder"
+        unsafe_real.mkdir()
+        (self.base / "fine").symlink_to(unsafe_real, target_is_directory=True)
+        self.assertEqual(inst.install(self.base / "fine", assets_root=self.assets).target, self.base / "fine")
+
+    def test_cli_run_keeps_the_name_of_a_symlinked_target(self) -> None:
+        real = self.link_target_to(self.base / "elsewhere" / "claude-home")
+        out = io.StringIO()
+        args = argparse.Namespace(target=str(self.target), only=None, force=False, dry_run=False)
+        with mock.patch("lapbar.assets.default_root", return_value=self.assets), contextlib.redirect_stdout(out):
+            code = inst.run(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines()[0], f"lapbar install -> {self.target}")
+        self.assertEqual(self.commands("PreToolUse"), [f"python3 {self.target}/hooks/guard.py"])
+        self.assertNotIn(str(real), (real / "agents/reviewer.md").read_text(encoding="utf-8"))
+
+    def test_file_that_names_another_folder_still_differs(self) -> None:
+        self.link_target_to(self.base / "elsewhere" / "claude-home")
+        other = rendered("agents/reviewer.md", self.base / "somewhere-else" / ".claude")
+        (self.target / "agents").mkdir()
+        (self.target / "agents/reviewer.md").write_text(other, encoding="utf-8")
+        row = next(r for r in self.install().rows if r.item == "agents/reviewer.md")
+        self.assertEqual(row.status, inst.DIFFERS)
+
+    def test_dotdot_behind_a_link_is_taken_as_the_kernel_takes_it(self) -> None:
+        # link/../x: cutting `link/..` out of the text names another folder than the one the path opens
+        real = self.base / "deep" / "inside"
+        real.mkdir(parents=True)
+        (self.base / "link").symlink_to(real, target_is_directory=True)
+        inst.install(self.base / "link" / ".." / ".claude", assets_root=self.assets)
+        self.assertTrue((self.base / "deep" / ".claude" / "hooks/guard.py").is_file())
+        self.assertFalse((self.base / ".claude").exists())
+        settings = json.loads((self.base / "deep/.claude/settings.json").read_text(encoding="utf-8"))
+        command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(command, f"python3 {self.base}/deep/.claude/hooks/guard.py")
 
     def test_target_needing_shell_quoting_is_refused(self) -> None:
         names = ("my claude", "it's") + tuple(f"a{char}b" for char in ";&|()<>*?[]{}!#~")
