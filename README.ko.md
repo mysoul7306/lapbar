@@ -28,7 +28,7 @@ hook 이 강제하는 Claude Code 하네스와, 티어를 나눈 값어치를 �
 `lapbar install` 이 hook, rules, skills, agent 몇 개를 `~/.claude` 에 깔고,
 `lapbar report` 가 내 transcript 를 읽어 같은 서브에이전트 요청을 머리 모델 단가로 매겼을 때보다 얼마나 싸게 했는지 보여 준다.
 
-- 🧠 **서브에이전트 호출은 model 과 effort 를 적어야 한다.** 안 적으면 머리 모델을 그대로 상속하니 hook 이 deny 하고 무엇을 적을지 알려 준다. self-test 383 케이스.
+- 🧠 **서브에이전트 호출은 model 과 effort 를 적어야 한다.** 안 적으면 머리 모델을 그대로 상속하니 hook 이 deny 하고 무엇을 적을지 알려 준다. self-test 384 케이스.
 - 🚧 **보호 브랜치로 가는 push 는 deny.** develop / main / master / dev 와 내가 더한 이름. 머지는 AI 가, push 는 사람이. self-test 1,180 케이스.
 - 📊 **첫날부터 내 숫자로.** `lapbar report` 가 내 서브에이전트 요청을 머리 모델 단가로 다시 매긴다 (list price 추정치, 실청구가 아니다). 머리가 fable, 서브에이전트가 대부분 opus 였던 [저자의 10 일](#사례-하나-저자의-숫자) 은 머리 비용까지 합쳐 $4,299.48 대신 $3,100.75, 27.9% 적었다.
 - 🪶 **의존성 0.** Python 3.11+ 표준 라이브러리만 쓴다. `install` 은 내용이 다른 내 파일을 그대로 두고, `--force` 로만 백업을 남기고 덮는다.
@@ -90,15 +90,15 @@ Claude Code 에서 가장 비싼 건 **머리 모델이 손발 일까지 하는 
 - **보호 브랜치 push 차단** - `git-push-guard.py` 가 develop / main / master / dev 로 가는 push 를 refspec, upstream 까지 풀어 판정하고 못 풀면 fail-closed 로 막는다. 머지는 AI 가, push 는 사람이. 다른 통합 브랜치는 env 로 더한다.
 - **메모리 위생** - `memory-lint-hook.py` 가 세션 시작 때 메모리 디렉토리의 깨진 링크, 공인 IP, 비밀값, 라우터 크기, 제자리에 없는 파일과 색인에 안 걸린 파일을 점검한다.
 
-model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (설정 주입, 실행할 때에야 정해지는 낱말, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 1,180, model 383), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`) 으로 점검한다. 퍼징은 생성기가 만드는 꼴만 찾는다: 0.4.1 전까지 생성기가 `agent()` 호출을 전부 인자 둘로 만들어서, 0.4.0 에 대해 낸 [우회 0] 은 인자가 하나, 셋이거나 spread 인 호출을 보지 못한 수였다. 넓힌 생성기로 20,000 스크립트를 돌리면 0.4.0 은 우회 714, 이 판은 0 이다. AST 파서 전환은 다음 판 과제. 두 가드의 자세한 설명은 아래 접힌 절에 있다.
+model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로 명령을 읽는다. 둘 다 AI 가 실수로 push 하거나 model 을 빠뜨리는 걸 막는 안전장치이지, 작정한 우회 (설정 주입, 실행할 때에야 정해지는 낱말, 셸 트릭) 를 전부 막는 샌드박스가 아니다. 알려진 우회 꼴은 self-test 케이스로 하나씩 닫고 있고 (push 1,180, model 384), model guard 의 JS 읽기는 진짜 파서와 비교하는 차등 퍼징 (`tools/fuzz/`) 으로 점검한다. 퍼징은 생성기가 만드는 꼴만 찾는다: 0.4.1 전까지 생성기가 `agent()` 호출을 전부 인자 둘로 만들어서, 0.4.0 에 대해 낸 [우회 0] 은 인자가 하나, 셋이거나 spread 인 호출을 보지 못한 수였다. 넓힌 생성기로 20,000 스크립트를 돌리면 0.4.0 은 우회 714, 이 판은 0 이다. AST 파서 전환은 다음 판 과제. 두 가드의 자세한 설명은 아래 접힌 절에 있다.
 
 ## 설치 뒤 생기는 것
 
 | 종류 | 파일 | 하는 일 |
 |---|---|---|
-| hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | model, effort 리터럴 강제, effort `low` 거부, 상위 티어는 표지 필요. `--self-test` 383 케이스 |
+| hook | `hooks/subagent-model-guard.py` (PreToolUse: Task, Agent, Workflow) | model, effort 리터럴 강제, effort `low` 거부, 상위 티어는 표지 필요. `--self-test` 384 케이스 |
 | hook | `hooks/git-push-guard.py` (PreToolUse: Bash) | develop / main / master / dev 와 env 로 더한 이름으로 가는 push deny (셸 alias 나 함수를 거쳐도), fail-closed. `--self-test` 1,180 케이스 |
-| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. hook 과 script 는 자기가 설치된 Claude 홈의 같은 `memory-lint.json` 을 읽어서 (`allow_ip`, 안 적으면 8.8.8.8 과 8.8.4.4), 알림에 찍힌 명령을 손으로 돌리면 hook 이 본 것과 같은 결과가 나온다 |
+| hook | `hooks/memory-lint-hook.py` (SessionStart) + `scripts/memory-lint.py` | 메모리 디렉토리 점검 (링크, 색인 등재, 공인 IP, 비밀값, 크기), 문제 있을 때만 급한 것부터 세션당 한 번 알림. 평면 구조와 타입 폴더 (`feedback/`, `reference/`, 선택적으로 `router/`) 를 안다. 검사가 못 돈 경우는 `[check failed]`, 못 읽은 항목은 `SKIPPED` 로 알린다. hook 과 script 는 자기가 설치된 Claude 홈의 같은 `memory-lint.json` 을 읽어서 (`allow_ip`, 안 적으면 8.8.8.8 과 8.8.4.4), 알림에 찍힌 명령을 손으로 돌리면 hook 이 본 것과 같은 결과가 나온다. `allow_ip` 항목이 IP 도 CIDR 도 아니면 그것도 `[check failed]` 다: 이유에는 몇 번째 항목인지만 적고 값은 적지 않는다 |
 | hook | `hooks/git-readonly-guard.py` (에이전트 전용 PreToolUse: Bash, `settings.json` 에는 안 들어감) | `scout-git` 에이전트 안에서 읽기 전용 git 만 통과시키는 allowlist: 파이프, 리다이렉트, 쓰기 서브커맨드, 모르는 옵션은 deny, `--no-ext-diff` 강제. 짧은 옵션에 붙여 쓴 값 (`-n5`, `-L1,10`) 은 읽고, 설정된 프로그램을 띄우는 꼴 (`git status -v`, `%G` placeholder) 은 deny. `--self-test` 179 케이스 |
 | rule | `rules/zsh-pitfalls.md` | Bash 툴의 zsh 에서 조용히 어긋나는 함정 모음 (실사고 기반). macOS 와 zsh 에서 쓴 것이고 여기서 가장 큰 파일이다 (약 39 KB, 세션마다 실린다). 다른 셸에서는 context 만 차지하니 `--only` 로 rules 를 빼고 깐다 |
 | rule | `rules/security.md` | 출력 위생 - 설정, env, wrapper 를 볼 때 값이 새지 않게 |
@@ -109,7 +109,7 @@ model guard 는 **정규식 기반** 이고 push guard 는 자체 셸 reader 로
 | agent | `agents/review-readonly.md` | Read, Grep, Glob 만 가진 읽기 전용 리뷰어 (레인의 refute, review 역할) |
 | agent | `agents/scout-git.md` | 계획 단계의 git 이력 정찰 ("이거 전에 있었나, 언제 왜 넣고 뺐나"). Bash 는 frontmatter 에 적힌 위 hook 이 읽기 전용 git 으로 묶는다 |
 
-`lapbar install` 은 **기존 파일을 덮지 않는다** (내용이 다르면 건너뛰고 알려 준다, `--force` 로만 덮음). `settings.json` 은 쓰기 전에 `settings.json.bak-<시각>` 을 남기고, 같은 hook 배선이 이미 있으면 다시 넣지 않는다.
+`lapbar install` 은 **기존 파일을 덮지 않는다** (내용이 다르면 건너뛰고 알려 준다, `--force` 로만 덮음). `settings.json` 은 쓰기 전에 `settings.json.bak-<시각>` 을 남기고, 같은 hook 배선이 이미 있으면 다시 넣지 않는다. target 은 `settings.json`, skill, agent 에 내가 준 이름 그대로의 절대 경로로 적힌다: symlink 인 `~/.claude` 는 link 가 가리키는 폴더로 바뀌지 않고 `~/.claude` 로 남아서, link 를 다른 폴더로 돌려도 이번 설치가 적은 경로는 계속 동작한다. 0.4.1 이하가 link 뒤 폴더 이름으로 적어 둔 경로는 그대로 두고 그 줄에 `names the folder the target links to` 라고 알려 준다. `lapbar install --force` 가 그것들 (skill, agent, lapbar 가 배선한 hook 명령) 을 다시 쓴다. 여기에 안 드는 경우가 둘 있다: 이름에 셸 인용이 필요한 글자 (빈칸 등) 가 든 link 는 link 가 가리키는 폴더 이름으로 적히고, link 가 더는 가리키지 않는 폴더를 적은 hook 줄은 직접 지워야 한다.
 
 `lapbar doctor` 는 자산이 제자리에 있고 배선됐는지, hook 마다 `--self-test` 가 통과하는지에 더해, 가드마다 표본 입력을 넣어 실제로 deny / allow 하는지 (가드가 로드에 실패하면 조용히 가드 없이 진행되는 걸 잡으려고), 그리고 `settings.json` 의 모든 hook 명령 (lapbar 것이 아니어도) 이 실존하고 컴파일되는 파일을 가리키는지 본다. 프로브는 hook 이 받는 것과 같이 `settings.json` 의 `env` 블록을 넣고 돌린다. hook 명령은 셸이 읽듯이 낱말 단위로 읽는다 (`python3 -W ignore x.py`, `uv run --directory d python x.py`, `env -C d`). 모르는 옵션 때문에 어느 낱말이 script 인지 알 수 없는 줄은 `WARN` 으로 적고, 개수에는 들지만 실패로 치지 않는다.
 
@@ -137,7 +137,7 @@ hook 메시지는 영어다. 규칙 파일과 `/lane`, `/review-lane` 절차는 
 | `model` | 티어 이름 하나를 적은 문자열 리터럴. `opus`, `sonnet`, `haiku` 는 그대로 통과 (셋 중 무엇을 쓸지는 부르는 세션의 판단), `fable` 은 표지가 필요하다 (다음 표). `claude-opus-5-5` 같은 전체 ID 는 티어로 환산한다. `inherit`, 변수, 삼항식, 괄호식, 티어 낱말이 둘인 이름 (`opus-haiku`) 은 거부. 허용 티어는 hook 의 `TIERS` 표 하나에 있다 |
 | `effort` | 소문자 리터럴 하나: `medium`, `high`, `xhigh`, `max`. `low` 는 어느 모델이든 거부 (시험에서 haiku 를 low 로 돌렸을 때 출력 지시를 어겨 하한을 `medium` 에 뒀고, 티어별 창보다 전 티어 한 규칙이 단순하다). `SUBAGENT_EFFORT_CAP` 위 단계는 표지가 필요하다 (기본 상한이면 `max` 가 그렇다). 생략하면 세션 effort 를 상속하므로 거부 |
 | Workflow `agent()` opts | 평평한 객체 리터럴 하나, 그리고 평범한 인자 딱 둘 가운데 둘째여야 한다: `agent('p', undefined, {…})`, `agent({…})`, `agent(...a, {…})` 는 JS 가 다른 것을 opts 로 받으므로 거부. 삼항식으로 고른 객체, spread, 계산 키, getter / setter, 식별자 이스케이프, 이름이 `model` 이나 `effort` 인 shorthand 와 method (`{effort}`, `effort() {}`, 따옴표가 있든 없든, 같은 이름의 리터럴 뒤에 와도) 는 거부. 키는 `{` 나 `,` 바로 뒤에서만 키로 세므로 `label: c ? model : 'x'` 의 `model :` 은 키가 아니다. 같은 키가 반복되면 JS 처럼 마지막 것 |
-| Workflow 의 출처 | 호출이 적은 출처를 전부 읽는다: `script`, `scriptPath`, 저장 이름 `name`. `scriptPath` 는 `~` 로 시작해도 되고 상대 경로는 세션 폴더 기준으로 푼다. 문자열이 아닌 `script` 는 거부 |
+| Workflow 의 출처 | 호출이 적은 출처를 전부 읽는다: `script`, `scriptPath`, 저장 이름 `name`. `scriptPath` 는 `~` 로 시작해도 되고 상대 경로는 세션 폴더 기준으로 푼다. 문자열이 아닌 `script` 는 거부. 저장된 `name` 은 `~/.claude`, hook 이 설치된 Claude 홈, 세션이 `$CLAUDE_CONFIG_DIR` 를 줬으면 그 폴더 (계정마다 따로 두는 설정 폴더는 자기 `workflows/` 를 가진다), 세션 폴더의 `.claude` 에서 `workflows/<name>.js` 로 찾고, 찾은 파일을 전부 검사한다 |
 | fable 개수 | 표지가 있어도 Workflow 스크립트 하나에 fable `agent()` 호출 위치 2곳까지 |
 
 ### 표지
@@ -181,7 +181,7 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 | 나눗셈 뒤 같은 줄에 짝 없는 따옴표와 또 다른 `/` (`n / 2; const u = 'a/b'`), 또는 글자에 붙은 주석 (`x/2//c`) | 잘못 읽힌 정규식과 같은 모양이라, hook 이 문맥을 못 가르는 경우의 안전망 | 줄을 나누거나 주석 앞에 공백 |
 | 문자열, 주석 밖의 백슬래시 | 이스케이프된 슬래시가 든 정규식 본문이거나 `\u006dodel` 같은 식별자 이스케이프 | `new RegExp('…')`, 평범한 식별자 |
 | `'` / `"` 문자열 안의 이스케이프되지 않은 개행이나 CR (`\` 줄 이어 쓰기는 괜찮다), 어디든 U+2028 / U+2029, 코드 자리의 `<!--` 나 `-->` | JS 는 줄 끝이나 주석으로 보는데 hook 은 그러지 않는다 | 여러 줄 텍스트는 템플릿 리터럴, 구분자는 제거 |
-| 대상이 문자열 리터럴이나 `{scriptPath: '<리터럴>'}` 이 아닌 `workflow()`, 직접 호출이 아닌 `workflow` | 자식 스크립트는 도구 호출로 hook 에 닿지 않으므로 hook 이 대상 파일 (`.claude/workflows/` 의 저장 이름, 또는 세션 cwd 기준 경로) 을 읽어 같은 방식으로 3단계까지 검사한다 | 리터럴 이름이나 경로 |
+| 대상이 문자열 리터럴이나 `{scriptPath: '<리터럴>'}` 이 아닌 `workflow()`, 직접 호출이 아닌 `workflow` | 자식 스크립트는 도구 호출로 hook 에 닿지 않으므로 hook 이 대상 파일 (저장 이름이면 위 [Workflow 의 출처] 에 적은 자리들에서 찾고, 아니면 세션 cwd 기준 경로) 을 읽어 같은 방식으로 3단계까지 검사한다 | 리터럴 이름이나 경로 |
 | 직접 호출이 아닌 `agent` (별칭, 인자, 속성, `o['agent']` - 이름은 이스케이프까지 JS 가 읽는 대로 읽는다), `eval` / `Function` / `globalThis` 경유, `this` 라는 낱말, `with` 블록, `constructor` (member, 구조 분해, 따옴표 안. class 의 method 정의는 괜찮다) | 호출 지점을 셀 수 없다 | `agent(...)` 를 직접 호출 |
 | `agent()` 의 인자 안에 `agent()` 가 8 겹 넘게 겹친 것 | 검사가 호출마다 인자를 읽어서 깊이만큼 시간이 는다 | 안쪽 결과를 먼저 만든다 |
 | hashbang 줄 (`#!`), 코드 자리의 ASCII 밖 글자 가운데 글자도 숫자도 아닌 것 (결합 부호, U+203F, zero-width joiner) | JS 는 주석이나 이름의 일부로 읽는데 hook 은 그러지 않는다 | 지운다. 문자열과 주석 안에서는 어떤 글자든 괜찮다 |
@@ -190,7 +190,7 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 ### 점검
 
-`python3 ~/.claude/hooks/subagent-model-guard.py --self-test` 가 회귀 케이스 383개를 돌리고 읽은 env 값을 찍는다. `lapbar doctor` 는 설치된 사본으로 그 self-test 와 프로브 3개 (model 없음, 정상 호출, effort low) 를 돈다. 지금까지 찾아 닫은 숨기기 꼴은 `CHANGELOG.md` 에 있다.
+`python3 ~/.claude/hooks/subagent-model-guard.py --self-test` 가 회귀 케이스 384개를 돌리고 읽은 env 값을 찍는다. `lapbar doctor` 는 설치된 사본으로 그 self-test 와 프로브 3개 (model 없음, 정상 호출, effort low) 를 돈다. 지금까지 찾아 닫은 숨기기 꼴은 `CHANGELOG.md` 에 있다.
 
 **못 보는 것.** 실행할 때에야 정해지는 member 이름 (`o['ag' + 'ent']`, `const k = 'constructor'; f[k]`, `Reflect.get(f, name)`), 그리고 다른 것의 member 로 부른 `workflow()` (`ctx.workflow(…)`) - 그 script 는 읽지 않는다. hook 은 글을 패턴으로 읽는다. model 을 빠뜨린 호출을 받는 그물이지 sandbox 가 아니다.
 
