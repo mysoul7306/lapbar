@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 - 2026-12-25
+
+A fix carried over from the author's live hook (a per-account config folder), and two found while moving the Claude home behind a symlink and while applying 0.4.1. Each was reproduced on 0.4.1 first. Run `lapbar install --force` after upgrading; the README has the list of what changes for you ("From 0.4.1 to 0.4.2").
 
 - `subagent-model-guard`: **a workflow saved in the session's own config folder is read.** A session started with `CLAUDE_CONFIG_DIR` (one config folder per account) keeps its saved workflows in `$CLAUDE_CONFIG_DIR/workflows/`. The hook looked for a saved `name` in `~/.claude`, in the Claude home it is installed in and in the project, so `Workflow({name: …})` of a script saved only there passed unread: an `effort: 'low'`, a missing model or an untagged `fable` in it was not denied. When the session sets the variable, that folder is read too (a relative value is taken from the session folder, as `scriptPath` is). No place is read less than before, so the change can only add a deny. Self-test 383 -> 384.
 - `lapbar install`, `lapbar doctor`: **a symlinked target keeps its own name.** The target was resolved through symlinks, so with `~/.claude` linked to another folder (a dotfiles checkout, for example) the hook commands in `settings.json` and the paths in the skills and agents named the folder behind the link. After the link was pointed at another folder they kept naming the old one: a dead path once that folder was gone, the hooks of the old copy as long as it stayed. The target is now made absolute without following the link, and `doctor` starts the hooks under that name. `..` is cut out of the path as text only where that names the folder the path really opens; behind a symlink it does not, and the real path is used. A relative target starts at the working directory, which the system gives by its real path.

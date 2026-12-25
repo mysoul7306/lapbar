@@ -266,6 +266,12 @@ hook 은 `agent()` 호출을 찾으려고 작은 상태 기계로 문자열과 �
 
 판을 올린 뒤에는 `lapbar install --force` 로 hook, rules, 절차, 스크립트를 함께 갱신한다. `--force` 없는 `lapbar install` 은 패키지와 다른 파일을 그대로 두어서 `lapbar doctor` 의 새 프로브가 FAIL 한다. 덮인 파일은 백업이 남으니 직접 고친 것 (소유자 이름 등) 은 백업에서 다시 반영한다.
 
+**0.4.1 → 0.4.2**
+
+- Model guard: `CLAUDE_CONFIG_DIR` 로 띄운 세션은 그 폴더의 저장 workflow (`$CLAUDE_CONFIG_DIR/workflows/`) 도 읽는다. 그래서 거기 저장한 script 를 `Workflow({name: …})` 로 부르면 이제 deny 될 수 있다 (`effort: 'low'`, model 없음, 표지 없는 `fable`). 그 변수 없이 띄운 세션은 달라지는 것이 없다.
+- `lapbar install`, `lapbar doctor`: symlink 인 target (dotfiles 폴더로 이어 둔 `~/.claude`) 은 link 가 가리키는 폴더가 아니라 자기 이름으로 적힌다. 0.4.1 이하로 그런 홈에 설치했다면, 아직 그 폴더 이름을 적고 있는 skill, agent, hook 배선의 줄이 그렇다고 알려 주고 `lapbar install --force` 가 다시 쓴다 (`settings.json` 은 먼저 백업). link 가 더는 가리키지 않는 폴더를 적은 hook 줄은 직접 지운다.
+- 메모리 lint: `allow_ip` 항목이 IP 도 CIDR 도 아니면 script 가 종료코드 2 와 이유 한 줄로 끝나고 (전에는 traceback 과 종료코드 1), hook 은 같은 이유로 `[check failed]` 를 알린다. 1 (문제 있음) 과 2 (검사 못 함) 를 가르는 wrapper 는 이 경우 이제 2 를 본다.
+
 **0.4.0 → 0.4.1**
 
 - push guard: push 가 든 셸 alias 나 함수를 적힌 명령과 똑같이 판정한다. 그래서 `gp origin develop` 이 막힌다. `git $cmd`, `git "$@"` 는 heredoc 본문의 줄이어도 막힌다 (그런 줄이 든 script 는 편집 도구로 쓴다). push 가 갈 곳을 정하는 키의 `git config` 는 같은 명령에 push 가 있으면 막힌다. 읽을 수 없는 hook 입력은 막는다.

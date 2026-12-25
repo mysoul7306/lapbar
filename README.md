@@ -266,6 +266,12 @@ A deny is the hook's answer, not an error: the message says which rule fired. Do
 
 Run `lapbar install --force` after every upgrade, so hooks, rules, procedures and scripts move together. A plain `lapbar install` keeps every file that differs from the package, and `lapbar doctor` then fails the new probes. Overwritten files are backed up, so re-apply your own edits (an owner name, for example) from the backup.
 
+**From 0.4.1 to 0.4.2**
+
+- Model guard: a session started with `CLAUDE_CONFIG_DIR` has the saved workflows of that folder (`$CLAUDE_CONFIG_DIR/workflows/`) read too, so `Workflow({name: …})` of a script saved there can be denied now (`effort: 'low'`, a missing model, an untagged `fable`). Sessions without the variable see no change.
+- `lapbar install`, `lapbar doctor`: a target that is a symlink (`~/.claude` linked into a dotfiles folder) is written under its own name and no longer as the folder it points at. If 0.4.1 or older installed into such a home, the rows of the skills, agents and hook wiring that still name that folder say so, and `lapbar install --force` rewrites them; `settings.json` is backed up first. A hook line that names a folder the link no longer points at is left for you to remove.
+- Memory lint: an `allow_ip` entry that is neither an IP nor a CIDR ends the script with exit code 2 and a reason (it was a traceback and exit code 1), and the hook reports it as `[check failed]` with the same reason. A wrapper that tells 1 (problems found) from 2 (could not check) now sees 2 here.
+
 **From 0.4.0 to 0.4.1**
 
 - push guard: a shell alias or function that pushes is judged like the written command, so `gp origin develop` is denied. `git $cmd` and `git "$@"` are denied, also as a line of a heredoc body (write a script that holds such a line with the editor tool). `git config` of a key that decides where a push goes is denied next to a push in the same command. A hook input that cannot be read is denied.
