@@ -47,7 +47,8 @@ Check rules:
      an unclosed string, comment or `${`, an unreadable scriptPath, and internal hook exceptions are all denied. Every character JS skips as a
      blank (NBSP, VT, FF, U+3000, BOM and the rest of JS_BLANKS) is read as a space, so none of them can hide a later key from the checks.
      Every source a Workflow call names is checked: script, scriptPath (`~` expanded, a relative path from the session cwd), and
-     for a saved name each existing `workflows/<name>.js` under `~/.claude`, the Claude home this hook is installed in and
+     for a saved name each existing `workflows/<name>.js` under `~/.claude`, the Claude home this hook is installed in,
+     `$CLAUDE_CONFIG_DIR` when the session sets it (a per-account config folder holds its own `workflows/`) and
      `<cwd>/.claude` (none = built in, passes). A script, scriptPath or name that is not a string is denied.
   8. deny text = reason + where to fix + one short GUIDE line. Detailed rules live in rules/subagent-review.md.
   9. effort has a floor: `low` is denied for every model (EFFORT_MIN = medium). In a trial a haiku run at low effort ignored
@@ -133,6 +134,7 @@ CODE_BLANKS = " \t\r\n"
 OPT_KEYS = ("model", "effort")                                       # keys that must be literals at the top level of agent() opts
 TARGET_KEYS = ("scriptPath",)                                        # the same for the object form of workflow()
 CLAUDE_HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the Claude home this hook is installed in (<home>/hooks/<this file>)
+CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"   # the config folder of this session when it is not ~/.claude (hooks inherit the session env)
 QUOTED_KEY = re.compile(r"""(['"`])([ \r\n]*)\1\s*:""")              # a quoted key in the blanked code (its content is blanks of the same length; a line continuation leaves a newline)
 PLAIN_KEY = re.compile(r"""\s*(?:[\w$]+|(['"])[ \r\n]*\1)\s*:""")      # `key:` or `'key':` at the head of a property
 SHORTHAND = re.compile(r"\s*([\w$]+)\s*$")                           # {effort} = the variable effort passed under its own name
@@ -178,9 +180,14 @@ def _full_path(path, cwd):
 
 
 def _saved_workflow_files(name, cwd):
-    """Every existing file a saved workflow name can mean: ~/.claude, the Claude home this hook is installed in, and the project."""
+    """Every existing file a saved workflow name can mean: ~/.claude, the Claude home this hook is installed in, the session's
+    own config folder ($CLAUDE_CONFIG_DIR, when set) and the project."""
     found = {}
-    for home in (os.path.expanduser("~/.claude"), CLAUDE_HOME, os.path.join(cwd or os.getcwd(), ".claude")):
+    session_home = (os.environ.get(CONFIG_DIR_ENV) or "").strip()
+    homes = [os.path.expanduser("~/.claude"), CLAUDE_HOME, os.path.join(cwd or os.getcwd(), ".claude")]
+    if session_home:
+        homes.append(_full_path(session_home, cwd))
+    for home in homes:
         path = os.path.join(home, "workflows", name + ".js")
         if os.path.isfile(path):
             found.setdefault(os.path.realpath(path), path)
@@ -1227,6 +1234,38 @@ def _installed_copy_reason(nest):
     return guard.decide({"tool_name": "Workflow", "tool_input": {"name": "issue-8-only-in-this-home"}, "cwd": nest})
 
 
+def _config_dir_reasons(nest):
+    """Decisions around $CLAUDE_CONFIG_DIR (the session's own config folder), by case name. A workflow saved only there is read when the
+    variable is set (also as a path relative to the session cwd) and is not looked for when it is unset; the project is still read while
+    the variable is set, also when the session folder holds a clean file of the same name."""
+    home, project = os.path.join(nest, "account-config"), os.path.join(nest, ".claude")
+    bad, clean = "const a = await agent('p', {model: 'opus', effort: 'low'})\n", "const a = await agent('p', {model: 'opus', effort: 'high'})\n"
+    files = ((home, "only-in-the-session-config-dir", bad), (project, "only-in-the-project-while-config-dir-is-set", bad),
+             (home, "clean-in-the-session-dir-bad-in-the-project", clean), (project, "clean-in-the-session-dir-bad-in-the-project", bad),
+             (home, "clean-in-the-session-config-dir", clean))
+    for folder, name, text in files:
+        os.makedirs(os.path.join(folder, "workflows"), exist_ok=True)
+        with open(os.path.join(folder, "workflows", name + ".js"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def ask(name):
+        return decide({"tool_name": "Workflow", "tool_input": {"name": name}, "cwd": nest})
+
+    saved = os.environ.pop(CONFIG_DIR_ENV, None)
+    try:
+        reasons = {"unset": ask("only-in-the-session-config-dir")}
+        os.environ[CONFIG_DIR_ENV] = home
+        reasons.update(set=ask("only-in-the-session-config-dir"), project=ask("only-in-the-project-while-config-dir-is-set"),
+                       shadowed=ask("clean-in-the-session-dir-bad-in-the-project"), clean=ask("clean-in-the-session-config-dir"))
+        os.environ[CONFIG_DIR_ENV] = "account-config"   # relative: taken from the session cwd, not from where the hook runs
+        reasons["relative"] = ask("only-in-the-session-config-dir")
+    finally:
+        os.environ.pop(CONFIG_DIR_ENV, None)
+        if saved is not None:
+            os.environ[CONFIG_DIR_ENV] = saved
+    return reasons
+
+
 def _self_test():
     import shutil
     import tempfile
@@ -1617,6 +1656,13 @@ def _self_test():
     ok = "denied for every model" in (copy_reason or "")
     print(("PASS" if ok else "FAIL"), "- issue 8: a workflow saved in the Claude home this hook is installed in is read → deny | reason=%r" % (copy_reason or "")[:80])
     failed += 0 if ok else 1
+    reasons = _config_dir_reasons(nest)
+    denied = [key for key in ("set", "project", "shadowed", "relative") if "denied for every model" in (reasons[key] or "")]
+    ok = len(denied) == 4 and reasons["unset"] is None and reasons["clean"] is None
+    print(("PASS" if ok else "FAIL"), "- $CLAUDE_CONFIG_DIR adds the session's own config folder to where a saved workflow name is read (also relative to the session cwd), "
+          "the project is still read while it is set, a clean file there passes, and the folder is not looked for when the variable is unset | denied=%r unset=%r clean=%r"
+          % (denied, reasons["unset"], reasons["clean"]))
+    failed += 0 if ok else 1
     import time
     big = "const r = await agent('p', {model: 'opus', effort: 'high', schema: {type: 'object', properties: {" + ",".join("k%d: {type: 'string'}" % i for i in range(1500)) + "}}})"
     t0 = time.time(); big_reason = decide(wf(big)); dt = time.time() - t0
@@ -1645,7 +1691,7 @@ def _self_test():
             print("WARN - settings.json env still has the old key SUBAGENT_HAIKU_ROLE_MODE (no longer read since 0.3.0) - safe to remove")
     except Exception as e:
         print("settings.json next to this hook's folder not readable (%s) - skipped the env summary" % e.__class__.__name__)
-    cases = cases + cap_cases + owner_cases + review_cases + issue_cases + ["installed-copy", "big-schema"] + long_results
+    cases = cases + cap_cases + owner_cases + review_cases + issue_cases + ["installed-copy", "config-dir", "big-schema"] + long_results
     try:
         os.unlink(tmp)
         shutil.rmtree(nest, ignore_errors=True)
